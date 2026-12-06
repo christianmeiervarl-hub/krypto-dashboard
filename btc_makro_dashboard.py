@@ -1,4 +1,5 @@
 import os
+import re
 import io
 import json
 import urllib.request
@@ -1056,12 +1057,36 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
     dom_str = f"BTC {fmt_de(dom['btc_dom'], 1, '%')} | ETH {fmt_de(dom['eth_dom'], 1, '%')}" if dom.get("btc_dom") else "n/a"
     hr_val = f"{fmt_de(hash_rib['sma30'], 1)} / {fmt_de(hash_rib['sma60'], 1)} EH/s" if hash_rib.get("sma30") is not None else "n/a"
 
+    def _strip_tags(s: str) -> str:
+        return re.sub(r"<[^>]+>", "", s).replace("&amp;", "und").replace("&lt;", "unter ").replace("&gt;", "über ")
+
+    good_spoken = "; ".join(_strip_tags(g) for g in eval_res["good"][:3]) if eval_res["good"] else "Aktuell keine stark positiven Einzelsignale."
+    bad_spoken = "; ".join(_strip_tags(b) for b in eval_res["bad"][:3]) if eval_res["bad"] else "Aktuell keine akuten Warnsignale."
+    p7 = btc_preds[3] if len(btc_preds) > 3 else None
+    p4w = btc_preds[5] if len(btc_preds) > 5 else None
+    p12w = btc_preds[9] if len(btc_preds) > 9 else None
+
+    speech_meta = {
+        "btc_score": score,
+        "btc_status": status,
+        "advice": advice,
+        "eth_score": eth_score,
+        "eth_status": eth_status,
+        "good": good_spoken,
+        "bad": bad_spoken,
+        "p7_eur": int(p7["pred_price_eur"]) if p7 else None,
+        "p4w_eur": int(p4w["pred_price_eur"]) if p4w else None,
+        "p12w_eur": int(p12w["pred_price_eur"]) if p12w else None,
+        "pl_zone": power_law["zone"],
+        "fee_fast": onchain.get("fee_fast"),
+    }
+
     html = f"""<!DOCTYPE html>
 <html lang="de">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BTC & ETH KI-Radar (v8.2)</title>
+<title>BTC & ETH KI-Radar (v8.3)</title>
 <meta name="theme-color" content="#0b1120">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1178,14 +1203,15 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
 <div class="container">
     <div class="header">
         <div>
-            <h1><img src="data:image/png;base64,{BTC_ICON_B64}" alt="BTC" style="width:34px; height:34px; border-radius:50%; box-shadow:0 0 12px rgba(247,147,26,0.45);">Krypto KI-Radar: BTC &amp; ETH (v8.2)</h1>
+            <h1><img src="data:image/png;base64,{BTC_ICON_B64}" alt="BTC" style="width:34px; height:34px; border-radius:50%; box-shadow:0 0 12px rgba(247,147,26,0.45);">Krypto KI-Radar: BTC &amp; ETH (v8.3)</h1>
             <div class="meta">
                 <span><span class="live-dot"></span> <strong id="liveBadge" style="color:#4ade80;">LIVE</strong></span>
                 <span>KI-Stand: {now_str}</span>
                 <span>| {len(TICKERS)} Märkte + Fed Net Liquidity + {ki_label}</span>
             </div>
         </div>
-        <div style="display:flex; gap:8px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="speakBtn" class="btn" onclick="toggleSpeech()" style="background:rgba(245,158,11,0.18); border-color:#f59e0b; color:#fbbf24;">🔊 Vorlesen</button>
             <button class="btn" onclick="location.reload()">↻ Neu laden</button>
             <button class="btn" onclick="window.print()">PDF / Drucken</button>
         </div>
@@ -1628,13 +1654,90 @@ setInterval(refreshLivePrices, 60000);
 
 // Automatisches komplettes Seiten-Update alle 15 Minuten (holt frischen GitHub-Actions-Stand ab)
 setTimeout(() => {{ location.reload(); }}, 15 * 60 * 1000);
+
+// === VORLESEFUNKTION (Web Speech API, Deutsch, Handy- & PC-optimiert) ===
+const SPEECH_META = {json.dumps(speech_meta)};
+let isSpeaking = false;
+let speechQueue = [];
+
+function buildBriefingSentences() {{
+    const btcStr = Math.round(BTC_PRICE).toLocaleString('de-DE');
+    const ethStr = Math.round(ETH_PRICE).toLocaleString('de-DE');
+    const lines = [
+        `Krypto KI-Radar Briefing. Bitcoin steht aktuell bei ${{btcStr}} Euro, Ethereum bei ${{ethStr}} Euro.`,
+        `Der Bitcoin Kauf-Score liegt bei ${{SPEECH_META.btc_score}} von 100 Punkten: ${{SPEECH_META.btc_status}}. ${{SPEECH_META.advice}}`,
+        `Ethereum liegt bei ${{SPEECH_META.eth_score}} von 100 Punkten: ${{SPEECH_META.eth_status}}.`,
+        `Positiver Rückenwind: ${{SPEECH_META.good}}`,
+        `Gegenwind und Vorsicht: ${{SPEECH_META.bad}}`
+    ];
+    if (SPEECH_META.p7_eur && SPEECH_META.p4w_eur && SPEECH_META.p12w_eur) {{
+        lines.push(`KI-Prognose für Bitcoin: In 7 Tagen rund ${{SPEECH_META.p7_eur.toLocaleString('de-DE')}} Euro, in 4 Wochen ${{SPEECH_META.p4w_eur.toLocaleString('de-DE')}} Euro und in 12 Wochen ${{SPEECH_META.p12w_eur.toLocaleString('de-DE')}} Euro.`);
+    }}
+    lines.push(`Langfrist-Kompass Power-Law: ${{SPEECH_META.pl_zone}}.` + (SPEECH_META.fee_fast ? ` Die aktuelle Bitcoin-Netzwerkgebühr liegt bei ${{SPEECH_META.fee_fast}} Satoshis pro Byte.` : ''));
+    return lines;
+}}
+
+function setSpeakBtnState(active) {{
+    isSpeaking = active;
+    const btn = document.getElementById('speakBtn');
+    if (!btn) return;
+    if (active) {{
+        btn.textContent = '⏹ Stopp';
+        btn.style.background = '#ef4444';
+        btn.style.borderColor = '#ef4444';
+        btn.style.color = '#ffffff';
+    }} else {{
+        btn.textContent = '🔊 Vorlesen';
+        btn.style.background = 'rgba(245,158,11,0.18)';
+        btn.style.borderColor = '#f59e0b';
+        btn.style.color = '#fbbf24';
+    }}
+}}
+
+function speakNextChunk() {{
+    if (!isSpeaking || speechQueue.length === 0) {{
+        setSpeakBtnState(false);
+        return;
+    }}
+    const text = speechQueue.shift();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'de-DE';
+    utter.rate = 1.02;
+    const voices = window.speechSynthesis.getVoices() || [];
+    const deVoice = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('de'));
+    if (deVoice) utter.voice = deVoice;
+    utter.onend = () => speakNextChunk();
+    utter.onerror = () => setSpeakBtnState(false);
+    window.speechSynthesis.speak(utter);
+}}
+
+function toggleSpeech() {{
+    if (!('speechSynthesis' in window)) {{
+        alert('Dein Browser unterstützt leider keine Sprachausgabe.');
+        return;
+    }}
+    if (isSpeaking) {{
+        window.speechSynthesis.cancel();
+        speechQueue = [];
+        setSpeakBtnState(false);
+        return;
+    }}
+    window.speechSynthesis.cancel();
+    speechQueue = buildBriefingSentences();
+    setSpeakBtnState(true);
+    speakNextChunk();
+}}
+
+window.addEventListener('beforeunload', () => {{
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+}});
 </script>
 </body>
 </html>
 """
     with open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
-    print(f"Premium 2-Seiten Krypto Dashboard v8.2 erstellt: {HTML_PATH}")
+    print(f"Premium 2-Seiten Krypto Dashboard v8.3 (mit Vorlesefunktion) erstellt: {HTML_PATH}")
 
 
 def main():
