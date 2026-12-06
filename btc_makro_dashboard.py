@@ -372,6 +372,58 @@ def fetch_rss_list(feed_list: list, per_feed: int = 4, max_items: int = 6) -> li
     return items[:max_items]
 
 
+
+MACRO_EVENTS = [
+    ("2026-12-10", "US-Inflation (CPI)", "USA", "Hohe Volatilität bei BTC/Aktien möglich"),
+    ("2026-12-16", "Fed Zinsentscheid (FOMC)", "USA", "Leitzins & Pressekonferenz der US-Notenbank"),
+    ("2026-12-17", "EZB Zinsentscheid", "Eurozone", "Leitzinsentscheid der Europäischen Zentralbank"),
+    ("2027-01-13", "US-Inflation (CPI)", "USA", "Monatliche US-Verbraucherpreisdaten"),
+    ("2027-01-27", "Fed Zinsentscheid (FOMC)", "USA", "Erster FOMC-Termin 2027"),
+    ("2027-02-04", "EZB Zinsentscheid", "Eurozone", "Geldpolitische Sitzung der EZB"),
+    ("2027-02-10", "US-Inflation (CPI)", "USA", "Monatliche US-Verbraucherpreisdaten"),
+    ("2027-03-10", "US-Inflation (CPI)", "USA", "Monatliche US-Verbraucherpreisdaten"),
+    ("2027-03-17", "Fed Zinsentscheid (FOMC)", "USA", "Zinsentscheid inkl. neuer Wirtschaftsprognosen"),
+    ("2027-03-18", "EZB Zinsentscheid", "Eurozone", "Geldpolitische Sitzung der EZB"),
+    ("2027-04-14", "US-Inflation (CPI)", "USA", "Monatliche US-Verbraucherpreisdaten"),
+    ("2027-04-28", "Fed Zinsentscheid (FOMC)", "USA", "Leitzinsentscheid der US-Notenbank"),
+    ("2027-04-29", "EZB Zinsentscheid", "Eurozone", "Geldpolitische Sitzung der EZB"),
+    ("2027-05-12", "US-Inflation (CPI)", "USA", "Monatliche US-Verbraucherpreisdaten"),
+    ("2027-06-10", "EZB Zinsentscheid", "Eurozone", "Geldpolitische Sitzung der EZB"),
+    ("2027-06-16", "Fed Zinsentscheid (FOMC)", "USA", "Zinsentscheid inkl. Dot-Plot"),
+    ("2027-07-28", "Fed Zinsentscheid (FOMC)", "USA", "Leitzinsentscheid der US-Notenbank"),
+    ("2027-09-15", "Fed Zinsentscheid (FOMC)", "USA", "Zinsentscheid inkl. Prognosen"),
+    ("2027-10-27", "Fed Zinsentscheid (FOMC)", "USA", "Leitzinsentscheid der US-Notenbank"),
+    ("2027-12-15", "Fed Zinsentscheid (FOMC)", "USA", "Jahresend-Zinsentscheid der Fed"),
+]
+
+
+def get_upcoming_macro_events(limit: int = 4) -> list:
+    today = date.today()
+    upcoming = []
+    for dt_str, title, region, desc in MACRO_EVENTS:
+        ev_date = datetime.strptime(dt_str, "%Y-%m-%d").date()
+        delta = (ev_date - today).days
+        if delta >= 0:
+            if delta == 0:
+                cd_str, cd_col = "HEUTE", "#ef4444"
+            elif delta == 1:
+                cd_str, cd_col = "MORGEN", "#f59e0b"
+            elif delta <= 5:
+                cd_str, cd_col = f"in {delta} Tagen", "#f59e0b"
+            else:
+                cd_str, cd_col = f"in {delta} Tagen", "#38bdf8"
+            upcoming.append({
+                "date_de": ev_date.strftime("%d.%m.%Y"),
+                "title": title,
+                "region": region,
+                "desc": desc,
+                "days": delta,
+                "cd_str": cd_str,
+                "cd_col": cd_col,
+            })
+    return upcoming[:limit]
+
+
 def get_halving_cycle_info() -> dict:
     last_halving = date(2024, 4, 20)
     est_next_halving = date(2028, 4, 15)
@@ -732,17 +784,17 @@ def calculate_buy_score(feat_latest: pd.Series, predictions: list, fng: dict, de
     score = int(np.clip(round(score), 0, 100))
 
     if score >= 75:
-        status, color = "STARKE AKKUMULATIONSZONE", "#22c55e"
-        advice = "Historisch attraktive Bewertungszone. Laufenden Sparplan (DCA) beibehalten und Zusatzkapital in 3–4 Tranchen staffeln. Bestände auf BitBox02 sichern (> 1 Jahr Haltefrist nach § 23 EStG)."
+        status, color = "HISTORISCH GÜNSTIGE BEWERTUNGSZONE", "#22c55e"
+        advice = "Modell-Einordnung: Mehrere Langfrist-Indikatoren (z. B. Mayer Multiple, RSI, Stimmung) liegen im historisch niedrigen Bereich. Rein statistische Auswertung – keine Anlageberatung."
     elif score >= 55:
-        status, color = "ATTRAKTIVE KAUFZONE (DCA)", "#84cc16"
-        advice = "Solides Chancen-Risiko-Verhältnis. Regulären Sparplan (70 % BTC / 30 % ETH) konsequent fortführen."
+        status, color = "MODERAT GÜNSTIGE BEWERTUNG", "#84cc16"
+        advice = "Modell-Einordnung: Das statistische Verhältnis aus Trend, Bewertung und Makro-Faktoren wirkt aktuell moderat konstruktiv. Rein informativ – keine Finanzberatung."
     elif score >= 40:
-        status, color = "NEUTRAL / ABWARTEN", "#eab308"
-        advice = "Ausgeglichene Marktphase. Sparplan weiterlaufen lassen, keine impulsiven Einmalkäufe."
+        status, color = "NEUTRALE MARKTPHASE", "#eab308"
+        advice = "Modell-Einordnung: Ausgeglichenes Verhältnis zwischen positiven und belastenden Indikatoren ohne extreme Über- oder Unterbewertung."
     else:
-        status, color = "ÜBERHITZT / VORSICHT", "#ef4444"
-        advice = "Kurs weit über den Durchschnitten. Keine FOMO-Käufe; Cash-Reserve für Korrekturen halten."
+        status, color = "ERHÖHTE BEWERTUNG / ÜBERHITZT", "#ef4444"
+        advice = "Modell-Einordnung: Kurs notiert deutlich über historischen Durchschnitten; statistisch erhöhtes Rücksetzer- und Volatilitätsrisiko."
 
     return score, status, color, advice
 
@@ -766,8 +818,8 @@ def calculate_eth_score(feat_latest: pd.Series, eth_preds: list, fng: dict):
         if avg_p >= 60: score += 6
         elif avg_p <= 40: score -= 6
     score = int(np.clip(round(score), 0, 100))
-    if score >= 70: return score, "GÜNSTIGE ETH-KAUFZONE", "#22c55e"
-    if score >= 50: return score, "SOLIDES ETH-DCA", "#84cc16"
+    if score >= 70: return score, "NIEDRIGE BEWERTUNG", "#22c55e"
+    if score >= 50: return score, "MODERAT GÜNSTIG", "#84cc16"
     if score >= 38: return score, "NEUTRAL", "#eab308"
     return score, "ÜBERHITZT", "#ef4444"
 
@@ -782,12 +834,12 @@ def evaluate_signals(latest: pd.Series, f_latest: pd.Series, fng: dict, onchain:
         elif status == "bad": bad_list.append(f"<strong>{badge}:</strong> {text}")
 
     rsi = float(f_latest["RSI_14"])
-    if rsi < 35: add("btc", "good", "GUT FÜR NACHKAUF", f"BTC RSI ({fmt_de(rsi, 1)}) stark überverkauft – gute DCA-Zone.")
+    if rsi < 35: add("btc", "good", "ÜBERVERKAUFT", f"BTC RSI ({fmt_de(rsi, 1)}) im historisch überverkauften Bereich.")
     elif rsi > 70: add("btc", "bad", "ÜBERHITZT", f"BTC RSI ({fmt_de(rsi, 1)}) sehr hoch – Rücksetzer wahrscheinlich.")
     else: add("btc", "warn", "NEUTRAL", f"BTC RSI ({fmt_de(rsi, 1)}) im normalen Bereich.")
 
     mayer = float(f_latest["MAYER_MULTIPLE"])
-    if mayer <= 0.90: add("mayer", "good", "SEHR GÜNSTIG", f"Mayer Multiple ({fmt_de(mayer, 2)}x) deutlich unter 200T-Linie.")
+    if mayer <= 0.90: add("mayer", "good", "NIEDRIG BEWERTET", f"Mayer Multiple ({fmt_de(mayer, 2)}x) deutlich unter der 200-Tage-Linie.")
     elif mayer >= 1.35: add("mayer", "bad", "TEUER / VORSICHT", f"Mayer Multiple ({fmt_de(mayer, 2)}x) stark über 200T-Linie.")
     else: add("mayer", "warn", "FAIR BEWERTET", f"Mayer Multiple ({fmt_de(mayer, 2)}x) im fairen Bereich.")
 
@@ -821,9 +873,10 @@ def evaluate_signals(latest: pd.Series, f_latest: pd.Series, fng: dict, onchain:
 
     fee = onchain.get("fee_fast")
     if fee is not None:
-        if fee <= 12: add("onchain", "good", "GÜNSTIGE GEBÜHR", f"Nur {fee} sat/vB – ideal für BitBox02-Auszahlung.")
-        elif fee >= 35: add("onchain", "bad", "HOHE GEBÜHR", f"{fee} sat/vB – mit kleinen Transfers besser warten.")
-        else: add("onchain", "warn", "MODERAT", f"{fee} sat/vB – normale Auslastung.")
+        if fee <= 5: add("onchain", "good", "SEHR GÜNSTIG (UTXO)", f"Nur {fee} sat/vB – extrem niedrige Gebühr (günstig für Transfers & UTXO-Konsolidierung).")
+        elif fee <= 12: add("onchain", "good", "GÜNSTIGE GEBÜHR", f"Nur {fee} sat/vB – niedrige Netzwerkgebühren für On-Chain-Transfers.")
+        elif fee >= 35: add("onchain", "bad", "HOHE GEBÜHR", f"{fee} sat/vB – hohe Netzwerkauslastung, erhöhte Transaktionskosten.")
+        else: add("onchain", "warn", "MODERAT", f"{fee} sat/vB – normale Auslastung im Bitcoin-Netzwerk.")
     else:
         add("onchain", "warn", "KEINE DATEN", "Mempool-Daten aktuell nicht abrufbar.")
 
@@ -955,7 +1008,7 @@ def _news_list_html(items: list, empty_msg: str) -> str:
     )
 
 
-def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info, eth_score_info, audit_summary, fng, de_news, intl_news, halving, onchain, deriv, dom, hash_rib, seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out):
+def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info, eth_score_info, audit_summary, fng, de_news, intl_news, halving, onchain, deriv, dom, hash_rib, seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out, macro_events):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M Uhr")
     score, status, color, advice = score_info
     eth_score, eth_status, eth_color = eth_score_info
@@ -1057,6 +1110,24 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
     dom_str = f"BTC {fmt_de(dom['btc_dom'], 1, '%')} | ETH {fmt_de(dom['eth_dom'], 1, '%')}" if dom.get("btc_dom") else "n/a"
     hr_val = f"{fmt_de(hash_rib['sma30'], 1)} / {fmt_de(hash_rib['sma60'], 1)} EH/s" if hash_rib.get("sma30") is not None else "n/a"
 
+    macro_cards_list = []
+    for ev in macro_events:
+        c_col = ev["cd_col"]
+        c_tit = ev["title"]
+        c_str = ev["cd_str"]
+        c_dt = ev["date_de"]
+        c_reg = ev["region"]
+        c_desc = ev["desc"]
+        macro_cards_list.append(
+            f"<div style='background:rgba(15,23,42,0.75); padding:11px 12px; border-radius:10px; border-left:4px solid {c_col};'>"
+            f"<div style='display:flex; justify-content:space-between; align-items:center; gap:6px;'>"
+            f"<strong style='font-size:0.86rem; color:#f8fafc;'>{c_tit}</strong>"
+            f"<span style='font-size:0.72rem; font-weight:800; padding:2px 7px; border-radius:99px; background:{c_col}22; color:{c_col};'>{c_str}</span></div>"
+            f"<div style='font-size:0.76rem; color:#cbd5e1; margin-top:4px;'>{c_dt} · {c_reg}</div>"
+            f"<div style='font-size:0.72rem; color:#94a3b8; margin-top:2px;'>{c_desc}</div></div>"
+        )
+    macro_events_html = "".join(macro_cards_list) if macro_cards_list else "<div style='color:#94a3b8; font-size:0.84rem;'>Aktuell keine anstehenden Makro-Termine hinterlegt.</div>"
+
     def _strip_tags(s: str) -> str:
         return re.sub(r"<[^>]+>", "", s).replace("&amp;", "und").replace("&lt;", "unter ").replace("&gt;", "über ")
 
@@ -1086,7 +1157,7 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BTC & ETH KI-Radar (v8.3)</title>
+<title>Krypto Markt- & KI-Radar (v9.0)</title>
 <meta name="theme-color" content="#0b1120">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1203,7 +1274,7 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
 <div class="container">
     <div class="header">
         <div>
-            <h1><img src="data:image/png;base64,{BTC_ICON_B64}" alt="BTC" style="width:34px; height:34px; border-radius:50%; box-shadow:0 0 12px rgba(247,147,26,0.45);">Krypto KI-Radar: BTC &amp; ETH (v8.3)</h1>
+            <h1><img src="data:image/png;base64,{BTC_ICON_B64}" alt="BTC" style="width:34px; height:34px; border-radius:50%; box-shadow:0 0 12px rgba(247,147,26,0.45);">Krypto Markt- &amp; KI-Radar (v9.0)</h1>
             <div class="meta">
                 <span><span class="live-dot"></span> <strong id="liveBadge" style="color:#4ade80;">LIVE</strong></span>
                 <span>KI-Stand: {now_str}</span>
@@ -1217,6 +1288,10 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
         </div>
     </div>
 
+    <div style="background:rgba(245,158,11,0.10); border:1px solid rgba(245,158,11,0.35); border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:0.79rem; color:#fde68a; line-height:1.45;">
+        <strong>⚖️ Wichtiger Hinweis (Keine Finanzberatung):</strong> Dieses Dashboard dient ausschließlich zu allgemeinen Informations- und Analysezwecken. Alle angezeigten Daten, Indikatoren, Scores, Modellrechnungen und KI-Projektionen stellen <strong>keine Finanz-, Anlage-, Rechts- oder Steuerberatung</strong> und keine Aufforderung zum Kauf oder Verkauf von Kryptowährungen dar.
+    </div>
+
     <div class="nav-bar">
         <button id="tabBtn1" class="nav-btn active" onclick="switchPage(1)">📊 Seite 1: Kurs &amp; KI-Radar</button>
         <button id="tabBtn2" class="nav-btn" onclick="switchPage(2)">🧠 Seite 2: Experten, Makro &amp; Rechner</button>
@@ -1226,24 +1301,24 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
     <div id="page1" class="page-section active">
         <div class="ampel-box">
             <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:6px;">
-                <span class="score-badge">BTC Score: {score} / 100</span>
+                <span class="score-badge">BTC Markt-Index: {score} / 100</span>
                 <strong style="font-size: 1.06rem; color: {color};">{status}</strong>
-                <span class="eth-badge">ETH Score: {eth_score} / 100 ({eth_status})</span>
+                <span class="eth-badge">ETH Markt-Index: {eth_score} / 100 ({eth_status})</span>
             </div>
             <div class="gauge-track"><div class="gauge-pin" style="left:{score}%;"></div></div>
             <div style="display:flex; justify-content:space-between; font-size:0.7rem; color:#94a3b8; margin-bottom:10px;">
-                <span>0 (Überhitzt)</span><span>50 (Neutral)</span><span>100 (Top-Kaufzone)</span>
+                <span>0 (Überhitzt)</span><span>50 (Neutral)</span><span>100 (Historisch niedrig)</span>
             </div>
             <p style="margin: 0; line-height: 1.55; font-size: 0.9rem; color: #e2e8f0;">{advice}</p>
         </div>
 
         <div class="equal-col">
             <div class="card" style="border-top: 4px solid #22c55e;">
-                <h2 style="margin-top:0; font-size:1.02rem; color:#4ade80;">Was aktuell GUT für dich ist</h2>
+                <h2 style="margin-top:0; font-size:1.02rem; color:#4ade80;">Positive Markt- &amp; Makro-Signale (Rückenwind)</h2>
                 <ul style="margin:0; padding-left:18px; line-height:1.55; font-size:0.86rem; color:#e2e8f0;">{good_html}</ul>
             </div>
             <div class="card" style="border-top: 4px solid #ef4444;">
-                <h2 style="margin-top:0; font-size:1.02rem; color:#f87171;">Was aktuell Gegenwind / Vorsicht bedeutet</h2>
+                <h2 style="margin-top:0; font-size:1.02rem; color:#f87171;">Belastende Signale &amp; Risikofaktoren (Gegenwind)</h2>
                 <ul style="margin:0; padding-left:18px; line-height:1.55; font-size:0.86rem; color:#e2e8f0;">{bad_html}</ul>
             </div>
         </div>
@@ -1262,7 +1337,7 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
                 {_sig_badge(sc['mayer'])}
             </div>
             <div class="card" style="border-top: 3px solid {sc['onchain']['color']};">
-                <div class="kpi-label">Mempool &amp; BitBox02 Transfer</div>
+                <div class="kpi-label">Mempool &amp; UTXO-Gebühren</div>
                 <div class="kpi-value num">{fee_str}</div>
                 <div class="kpi-sub">Difficulty-Trend: {diff_str}</div>
                 {_sig_badge(sc['onchain'])}
@@ -1272,6 +1347,16 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
                 <div class="kpi-value num">F&amp;G: {fng['value']}/100 | BB: {fmt_de(f_latest['BB_WIDTH'], 1, '%')}</div>
                 <div class="kpi-sub">{fng['label']} | 1J-Drawdown: {fmt_de(f_latest['DRAWDOWN_365'], 1, '%')}</div>
                 {_sig_badge(sc['bb'])}
+            </div>
+        </div>
+
+        <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:10px;">
+                <h2 style="margin:0; font-size:1.03rem; color:#f8fafc;">📅 Nächste Makro-Termine (Fed, EZB &amp; US-Inflation)</h2>
+                <span style="font-size:0.74rem; color:#94a3b8;">Termine mit historisch erhöhter Markt-Volatilität</span>
+            </div>
+            <div class="grid" style="margin-bottom:0; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+                {macro_events_html}
             </div>
         </div>
 
@@ -1359,7 +1444,7 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
             <div class="card" style="border-top: 4px solid #f59e0b;">
                 <h2 style="margin-top:0; font-size:1.08rem;">„Zoom-Out“ Langfrist-Check (3 Jahre)</h2>
                 <div style="font-size:0.84rem; color:#cbd5e1;">
-                    Nüchterner Kaufkraft-Vergleich im Sinne langfristiger Bitcoin-Strategen (DCA, Self-Custody, &gt; 1 Jahr Haltefrist):
+                    Historischer 3-Jahres-Performance-Vergleich verschiedener Anlageklassen (Vergangenheitswerte sind kein Indikator für künftige Entwicklungen):
                 </div>
                 <div class="zoom-grid">{zoom_html}</div>
             </div>
@@ -1382,25 +1467,82 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
 
         <div class="equal-col">
             <div class="card">
-                <h2 style="margin-top:0; font-size:1.08rem;">Mein 70/30-Portfolio-Rebalancing (100 % lokal)</h2>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                    <h2 style="margin:0; font-size:1.08rem;">Portfolio-Rechner &amp; Stresstest (100 % lokal)</h2>
+                    <div style="display:flex; gap:6px;">
+                        <button class="btn" onclick="exportLocalBackup()" title="Lokale Daten als JSON sichern">💾 Backup</button>
+                        <button class="btn" onclick="document.getElementById('backupFile').click()" title="Backup-Datei wiederherstellen">📂 Laden</button>
+                        <input type="file" id="backupFile" accept=".json" style="display:none;" onchange="importLocalBackup(event)">
+                    </div>
+                </div>
                 <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
                     <label>BTC Bestand: <input type="number" id="myBtc" step="0.001" min="0" placeholder="z.B. 0.25" style="width:110px;"></label>
                     <label>ETH Bestand: <input type="number" id="myEth" step="0.01" min="0" placeholder="z.B. 2.5" style="width:110px;"></label>
                 </div>
-                <div id="portfolioResult" style="background:rgba(11,18,32,0.85); padding:14px; border-radius:10px; line-height:1.6; font-size:0.88rem;"></div>
+                <div id="portfolioResult" style="background:rgba(11,18,32,0.85); padding:14px; border-radius:10px; line-height:1.6; font-size:0.88rem; margin-bottom:12px;"></div>
+                <div style="background:rgba(11,18,32,0.65); padding:12px; border-radius:10px; border:1px solid rgba(148,163,184,0.14);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.82rem; margin-bottom:6px;">
+                        <strong>Was-wäre-wenn Stresstest:</strong>
+                        <span id="stressLabel" class="num" style="font-weight:800; color:#f59e0b;">0 %</span>
+                    </div>
+                    <input type="range" id="stressSlider" min="-60" max="150" step="5" value="0" style="width:100%; accent-color:#f59e0b; padding:0; border:none;">
+                    <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:6px;">
+                        <button class="btn" style="padding:3px 8px; font-size:0.74rem;" onclick="setStress(-50)">−50 %</button>
+                        <button class="btn" style="padding:3px 8px; font-size:0.74rem;" onclick="setStress(-25)">−25 %</button>
+                        <button class="btn" style="padding:3px 8px; font-size:0.74rem;" onclick="setStress(0)">0 %</button>
+                        <button class="btn" style="padding:3px 8px; font-size:0.74rem;" onclick="setStress(50)">+50 %</button>
+                        <button class="btn" style="padding:3px 8px; font-size:0.74rem;" onclick="setStress(100)">+100 %</button>
+                    </div>
+                    <div id="stressResult" style="font-size:0.83rem; color:#cbd5e1; margin-top:8px;"></div>
+                </div>
             </div>
+
             <div class="card">
-                <h2 style="margin-top:0; font-size:1.08rem;">Interaktiver Tranchen- &amp; DCA-Rechner</h2>
+                <h2 style="margin-top:0; font-size:1.08rem;">Tranchen- &amp; Sparplan-Rechenbeispiel</h2>
                 <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
-                    <label>Budget (€): <input type="number" id="budgetInput" value="2000" min="50" step="50" style="width:105px;"></label>
-                    <label>Split:
+                    <label>Betrag (€): <input type="number" id="budgetInput" value="2000" min="50" step="50" style="width:105px;"></label>
+                    <label>Aufteilung:
                         <select id="splitSelect">
                             <option value="100">100 % BTC</option>
                             <option value="70" selected>70 % BTC / 30 % ETH</option>
+                            <option value="50">50 % BTC / 50 % ETH</option>
                         </select>
                     </label>
                 </div>
-                <div id="trancheResult" style="background:rgba(11,18,32,0.85); padding:14px; border-radius:10px; line-height:1.6; font-size:0.88rem;"></div>
+                <div id="trancheResult" style="background:rgba(11,18,32,0.85); padding:14px; border-radius:10px; line-height:1.6; font-size:0.88rem; margin-bottom:14px;"></div>
+
+                <h3 style="margin:0 0 8px 0; font-size:1rem; color:#38bdf8;">Langfrist-Zukunfts-Simulator (Modellrechnung)</h3>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px; font-size:0.82rem;">
+                    <label>Start (€): <input type="number" id="simStart" value="10000" min="0" step="500" style="width:92px; padding:5px 7px;"></label>
+                    <label>Monatl. (€): <input type="number" id="simMonthly" value="300" min="0" step="50" style="width:82px; padding:5px 7px;"></label>
+                    <label>Jahre: <input type="number" id="simYears" value="10" min="1" max="25" style="width:60px; padding:5px 7px;"></label>
+                    <button class="btn" style="padding:5px 8px; font-size:0.74rem;" onclick="usePortfolioForSim()">Bestand übernehmen</button>
+                </div>
+                <div id="simResult" style="background:rgba(11,18,32,0.85); padding:12px; border-radius:10px; font-size:0.83rem; line-height:1.55;"></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <h2 style="margin:0; font-size:1.08rem;">Lokaler Haltefrist- &amp; Tranchen-Tracker (100 % lokal im Browser)</h2>
+                <span style="font-size:0.74rem; color:#94a3b8;">Unverbindliche Übersicht zur 1-Jahres-Frist (DE: § 23 EStG) – keine Steuerberatung</span>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; font-size:0.84rem;">
+                <input type="date" id="lotDate" style="padding:6px 8px;">
+                <select id="lotCoin" style="padding:6px 8px;">
+                    <option value="BTC">BTC</option>
+                    <option value="ETH">ETH</option>
+                </select>
+                <input type="number" id="lotAmount" step="0.0001" min="0" placeholder="Menge (z.B. 0.05)" style="width:130px; padding:6px 8px;">
+                <input type="number" id="lotCost" step="1" min="0" placeholder="Kaufpreis ges. (€)" style="width:140px; padding:6px 8px;">
+                <button class="btn" style="background:#f59e0b; color:#0b1120; border-color:#f59e0b;" onclick="addLot()">+ Tranche speichern</button>
+            </div>
+            <div id="lotSummary" style="font-size:0.84rem; color:#cbd5e1; margin-bottom:8px;"></div>
+            <div class="tbl-wrap">
+                <table>
+                    <thead><tr><th>Kaufdatum</th><th>Coin</th><th>Menge</th><th>Kaufpreis</th><th>Aktuell</th><th>G/V</th><th>Haltefrist (&gt;365T)</th><th></th></tr></thead>
+                    <tbody id="lotTableBody"></tbody>
+                </table>
             </div>
         </div>
 
@@ -1472,6 +1614,9 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
             {audit_html}
         </div>
     </div>
+    <footer style="margin-top:22px; padding:16px; border-top:1px solid rgba(148,163,184,0.16); color:#94a3b8; font-size:0.76rem; line-height:1.55; text-align:center;">
+        <strong>Haftungsausschluss &amp; Datenschutz:</strong> Dieses Dashboard stellt eine rein technische, automatisierte Aufbereitung öffentlich zugänglicher Marktdaten dar. Es erfolgt ausdrücklich <strong>keine Finanz-, Anlage-, Rechts- oder Steuerberatung</strong>. Kryptowährungen unterliegen hohen Wertschwankungen bis hin zum Totalverlust. Jede finanzielle Entscheidung erfolgt eigenverantwortlich. Alle persönlichen Eingaben (Bestände, Tranchen, Rechner) werden ausschließlich lokal im Browser des jeweiligen Nutzers (<code>localStorage</code>) gespeichert und nicht an Dritte übertragen.
+    </footer>
 </div>
 
 <script>
@@ -1589,16 +1734,41 @@ function updatePortfolio() {{
     }}
     const btcPct = (btcVal / total) * 100;
     const ethPct = (ethVal / total) * 100;
-    let rebal = "Gewichtung liegt sauber im 70/30-Zielkorridor.";
-    if (btcPct < 65) rebal = "BTC ist untergewichtet (&lt; 65 %) → Nächsten Sparplan verstärkt in <strong>Bitcoin</strong> lenken.";
-    else if (btcPct > 75) rebal = "BTC ist übergewichtet (&gt; 75 %) → Nächsten Sparplan verstärkt in <strong>Ethereum</strong> lenken (ohne steuerschädlichen Verkauf).";
+    let rebal = "Aktuelle Gewichtung liegt im Bereich einer 70/30-Aufteilung (65–75 % BTC).";
+    if (btcPct < 65) rebal = "BTC-Anteil liegt unter 65 % (rechnerisch untergewichtet gegenüber einem 70/30-Verhältnis).";
+    else if (btcPct > 75) rebal = "BTC-Anteil liegt über 75 % (rechnerisch übergewichtet gegenüber einem 70/30-Verhältnis).";
 
     document.getElementById('portfolioResult').innerHTML = `
-        <strong>Gesamtwert:</strong> ${{total.toLocaleString('de-DE', {{maximumFractionDigits: 0}})}} €<br>
+        <strong>Aktueller Gesamtwert:</strong> <span class="num">${{total.toLocaleString('de-DE', {{maximumFractionDigits: 0}})}} €</span><br>
         <strong>BTC:</strong> ${{btcVal.toLocaleString('de-DE', {{maximumFractionDigits: 0}})}} € (${{btcPct.toFixed(1)}} %) |
         <strong>ETH:</strong> ${{ethVal.toLocaleString('de-DE', {{maximumFractionDigits: 0}})}} € (${{ethPct.toFixed(1)}} %)<br>
-        <span style="color:#38bdf8; font-size:0.83rem;">${{rebal}}</span>
+        <span style="color:#38bdf8; font-size:0.82rem;">${{rebal}}</span>
     `;
+    updateStressTest();
+}}
+
+function setStress(val) {{
+    document.getElementById('stressSlider').value = val;
+    updateStressTest();
+}}
+
+function updateStressTest() {{
+    const pct = parseFloat(document.getElementById('stressSlider').value) || 0;
+    const lbl = document.getElementById('stressLabel');
+    lbl.textContent = (pct >= 0 ? '+' : '') + pct + ' %';
+    lbl.style.color = pct > 0 ? '#4ade80' : (pct < 0 ? '#f87171' : '#f59e0b');
+    const btc = parseFloat(document.getElementById('myBtc').value) || 0;
+    const eth = parseFloat(document.getElementById('myEth').value) || 0;
+    const total = btc * BTC_PRICE + eth * ETH_PRICE;
+    const box = document.getElementById('stressResult');
+    if (total <= 0) {{
+        box.innerHTML = "<span style='color:#94a3b8;'>Bestände oben eintragen, um Marktszenarien zu simulieren.</span>";
+        return;
+    }}
+    const simTotal = total * (1 + pct / 100);
+    const diff = simTotal - total;
+    const dCol = diff >= 0 ? '#4ade80' : '#f87171';
+    box.innerHTML = `Simulierter Wert bei ${{pct >= 0 ? '+' : ''}}${{pct}} %: <strong class="num">${{Math.round(simTotal).toLocaleString('de-DE')}} €</strong> (<span class="num" style="color:${{dCol}};">${{diff >= 0 ? '+' : ''}}${{Math.round(diff).toLocaleString('de-DE')}} €</span>)`;
 }}
 document.getElementById('myBtc').value = localStorage.getItem('dash_myBtc') || '';
 document.getElementById('myEth').value = localStorage.getItem('dash_myEth') || '';
@@ -1618,16 +1788,162 @@ function updateTrancheCalc() {{
     const btcEur = perTranche * btcShare;
     const ethEur = perTranche * ethShare;
     document.getElementById('trancheResult').innerHTML = `
-        <strong>Empfehlung bei Score ${{CURRENT_SCORE}}/100:</strong> ${{tranches}} Tranchen (${{rhythm}})<br>
-        <strong>Pro Tranche:</strong> ${{perTranche.toFixed(0)}} € &rarr;
+        <strong>Rechenbeispiel bei Index ${{CURRENT_SCORE}}/100:</strong> ${{tranches}} Teilbeträge (${{rhythm}})<br>
+        <strong>Pro Teilbetrag:</strong> ${{perTranche.toFixed(0)}} € &rarr;
         <strong>BTC:</strong> ${{btcEur.toFixed(0)}} € (~${{(btcEur / BTC_PRICE).toFixed(5)}} BTC)
         ${{ethShare > 0 ? ` | <strong>ETH:</strong> ${{ethEur.toFixed(0)}} € (~${{(ethEur / ETH_PRICE).toFixed(4)}} ETH)` : ""}}<br>
-        <span style="color:#94a3b8; font-size:0.79rem;">Hinweis: Nach Kauf auf BitBox02 auszahlen und Transaktion für &gt;1 Jahr steuerfreie Haltefrist (§ 23 EStG) in Blockpit dokumentieren.</span>
+        <span style="color:#94a3b8; font-size:0.78rem;">Rein mathematisches Aufteilungsbeispiel – keine Anlage- oder Kaufempfehlung.</span>
     `;
 }}
 document.getElementById('budgetInput').addEventListener('input', updateTrancheCalc);
 document.getElementById('splitSelect').addEventListener('change', updateTrancheCalc);
 updateTrancheCalc();
+
+document.getElementById('stressSlider').addEventListener('input', updateStressTest);
+updateStressTest();
+
+// === LANGFRIST-ZUKUNFTS-SIMULATOR ===
+function usePortfolioForSim() {{
+    const btc = parseFloat(document.getElementById('myBtc').value) || 0;
+    const eth = parseFloat(document.getElementById('myEth').value) || 0;
+    const total = Math.round(btc * BTC_PRICE + eth * ETH_PRICE);
+    if (total > 0) {{
+        document.getElementById('simStart').value = total;
+        updateSimulator();
+    }}
+}}
+
+function calcFV(start, monthly, annualRate, years) {{
+    const r = annualRate / 12;
+    const n = years * 12;
+    if (r === 0) return start + monthly * n;
+    return start * Math.pow(1 + r, n) + monthly * ((Math.pow(1 + r, n) - 1) / r);
+}}
+
+function updateSimulator() {{
+    const start = parseFloat(document.getElementById('simStart').value) || 0;
+    const monthly = parseFloat(document.getElementById('simMonthly').value) || 0;
+    const years = Math.max(1, Math.min(25, parseInt(document.getElementById('simYears').value) || 10));
+    const invested = start + monthly * years * 12;
+    const fvCons = calcFV(start, monthly, 0.08, years);
+    const fvMid = calcFV(start, monthly, 0.15, years);
+    const fvOpt = calcFV(start, monthly, 0.25, years);
+    document.getElementById('simResult').innerHTML = `
+        <div style="color:#94a3b8; margin-bottom:6px;">Eingezahlt nach <strong>${{years}} J.</strong>: <span class="num">${{Math.round(invested).toLocaleString('de-DE')}} €</span></div>
+        <div>• <strong>Konservativ (8 % p.a.):</strong> <span class="num" style="color:#cbd5e1;">${{Math.round(fvCons).toLocaleString('de-DE')}} €</span> <span style="color:#64748b;">(~${{Math.round(fvCons * 0.04 / 12).toLocaleString('de-DE')}} €/Mon. bei 4 %)</span></div>
+        <div>• <strong>Mittel (15 % p.a.):</strong> <span class="num" style="color:#f59e0b; font-weight:700;">${{Math.round(fvMid).toLocaleString('de-DE')}} €</span> <span style="color:#64748b;">(~${{Math.round(fvMid * 0.04 / 12).toLocaleString('de-DE')}} €/Mon. bei 4 %)</span></div>
+        <div>• <strong>Optimistisch (25 % p.a.):</strong> <span class="num" style="color:#4ade80;">${{Math.round(fvOpt).toLocaleString('de-DE')}} €</span> <span style="color:#64748b;">(~${{Math.round(fvOpt * 0.04 / 12).toLocaleString('de-DE')}} €/Mon. bei 4 %)</span></div>
+        <div style="color:#64748b; font-size:0.74rem; margin-top:5px;">Unverbindliche Zinseszins-Modellrechnung ohne Gewähr (keine Renditeprognose).</div>
+    `;
+}}
+['simStart', 'simMonthly', 'simYears'].forEach(id => document.getElementById(id).addEventListener('input', updateSimulator));
+updateSimulator();
+
+// === LOKALER HALTEFRIST- & TRANCHEN-TRACKER (100 % localStorage) ===
+function getLots() {{
+    try {{ return JSON.parse(localStorage.getItem('dash_lots_v1') || '[]'); }} catch (e) {{ return []; }}
+}}
+function saveLots(lots) {{
+    localStorage.setItem('dash_lots_v1', JSON.stringify(lots));
+}}
+function addLot() {{
+    const dt = document.getElementById('lotDate').value;
+    const coin = document.getElementById('lotCoin').value;
+    const amt = parseFloat(document.getElementById('lotAmount').value);
+    const cost = parseFloat(document.getElementById('lotCost').value);
+    if (!dt || !amt || amt <= 0 || !cost || cost <= 0) {{
+        alert('Bitte Kaufdatum, Menge und Kaufpreis vollständig eingeben.');
+        return;
+    }}
+    const lots = getLots();
+    lots.push({{ id: Date.now(), date: dt, coin, amount: amt, cost }});
+    lots.sort((a, b) => a.date.localeCompare(b.date));
+    saveLots(lots);
+    document.getElementById('lotAmount').value = '';
+    document.getElementById('lotCost').value = '';
+    renderLots();
+}}
+function deleteLot(id) {{
+    saveLots(getLots().filter(l => l.id !== id));
+    renderLots();
+}}
+function renderLots() {{
+    const lots = getLots();
+    const tbody = document.getElementById('lotTableBody');
+    const sumBox = document.getElementById('lotSummary');
+    if (lots.length === 0) {{
+        tbody.innerHTML = "<tr><td colspan='8' style='color:#94a3b8;'>Noch keine Tranchen eingetragen. Alle Einträge bleiben ausschließlich lokal auf diesem Gerät.</td></tr>";
+        sumBox.innerHTML = "";
+        return;
+    }}
+    const todayMs = new Date().setHours(0, 0, 0, 0);
+    let totCost = 0, totVal = 0, longTermVal = 0;
+    tbody.innerHTML = lots.map(l => {{
+        const px = l.coin === 'BTC' ? BTC_PRICE : ETH_PRICE;
+        const curVal = l.amount * px;
+        const pnl = curVal - l.cost;
+        const pnlPct = (pnl / l.cost) * 100;
+        const days = Math.floor((todayMs - new Date(l.date).getTime()) / 86400000);
+        const isLong = days > 365;
+        totCost += l.cost;
+        totVal += curVal;
+        if (isLong) longTermVal += curVal;
+        const badge = isLong
+            ? `<span style='padding:2px 7px; border-radius:5px; font-size:0.72rem; font-weight:700; background:#22c55e22; color:#4ade80; border:1px solid #22c55e55;'>&gt; 1 Jahr (${{days}}T)</span>`
+            : `<span style='padding:2px 7px; border-radius:5px; font-size:0.72rem; font-weight:700; background:#eab30822; color:#fde047; border:1px solid #eab30855;'>Noch ${{Math.max(0, 366 - days)}}T</span>`;
+        const pCol = pnl >= 0 ? '#4ade80' : '#f87171';
+        return `<tr>
+            <td class='num'>${{l.date.split('-').reverse().join('.')}}</td>
+            <td><strong>${{l.coin}}</strong></td>
+            <td class='num'>${{l.amount}}</td>
+            <td class='num'>${{Math.round(l.cost).toLocaleString('de-DE')}} €</td>
+            <td class='num'>${{Math.round(curVal).toLocaleString('de-DE')}} €</td>
+            <td class='num' style='color:${{pCol}}; font-weight:700;'>${{pnl >= 0 ? '+' : ''}}${{Math.round(pnl).toLocaleString('de-DE')}} € (${{pnlPct >= 0 ? '+' : ''}}${{pnlPct.toFixed(1)}} %)</td>
+            <td>${{badge}}</td>
+            <td><button class='btn' style='padding:2px 7px; font-size:0.72rem;' onclick='deleteLot(${{l.id}})'>✕</button></td>
+        </tr>`;
+    }}).join('');
+    const totPnl = totVal - totCost;
+    const longShare = totVal > 0 ? (longTermVal / totVal) * 100 : 0;
+    sumBox.innerHTML = `<strong>Gesamt-Einstand:</strong> ${{Math.round(totCost).toLocaleString('de-DE')}} € | <strong>Aktuell:</strong> ${{Math.round(totVal).toLocaleString('de-DE')}} € (<span style="color:${{totPnl >= 0 ? '#4ade80' : '#f87171'}}; font-weight:700;">${{totPnl >= 0 ? '+' : ''}}${{Math.round(totPnl).toLocaleString('de-DE')}} €</span>) | <strong>Anteil &gt; 1 Jahr:</strong> <span style="color:#4ade80; font-weight:700;">${{longShare.toFixed(1)}} %</span>`;
+}}
+renderLots();
+
+// === EIN-KLICK-BACKUP (EXPORT / IMPORT) ===
+function exportLocalBackup() {{
+    const payload = {{
+        version: '9.0',
+        exportedAt: new Date().toISOString(),
+        myBtc: localStorage.getItem('dash_myBtc') || '',
+        myEth: localStorage.getItem('dash_myEth') || '',
+        lots: getLots()
+    }};
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {{ type: 'application/json' }});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'krypto_dashboard_backup.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+}}
+function importLocalBackup(evt) {{
+    const file = evt.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = e => {{
+        try {{
+            const d = JSON.parse(e.target.result);
+            if (d.myBtc !== undefined) {{ localStorage.setItem('dash_myBtc', d.myBtc); document.getElementById('myBtc').value = d.myBtc; }}
+            if (d.myEth !== undefined) {{ localStorage.setItem('dash_myEth', d.myEth); document.getElementById('myEth').value = d.myEth; }}
+            if (Array.isArray(d.lots)) saveLots(d.lots);
+            updatePortfolio();
+            renderLots();
+            alert('Lokales Backup erfolgreich wiederhergestellt!');
+        }} catch (err) {{
+            alert('Ungültige Backup-Datei.');
+        }}
+    }};
+    reader.readAsText(file);
+}}
 
 // Live-Kurs-Aktualisierung (alle 60 Sekunden im Browser über CoinGecko Public API)
 async function refreshLivePrices() {{
@@ -1647,6 +1963,7 @@ async function refreshLivePrices() {{
         document.getElementById('liveBadge').textContent = 'LIVE ' + nowT;
         updatePortfolio();
         updateTrancheCalc();
+        renderLots();
     }} catch (e) {{}}
 }}
 refreshLivePrices();
@@ -1664,8 +1981,8 @@ function buildBriefingSentences() {{
     const btcStr = Math.round(BTC_PRICE).toLocaleString('de-DE');
     const ethStr = Math.round(ETH_PRICE).toLocaleString('de-DE');
     const lines = [
-        `Krypto KI-Radar Briefing. Bitcoin steht aktuell bei ${{btcStr}} Euro, Ethereum bei ${{ethStr}} Euro.`,
-        `Der Bitcoin Kauf-Score liegt bei ${{SPEECH_META.btc_score}} von 100 Punkten: ${{SPEECH_META.btc_status}}. ${{SPEECH_META.advice}}`,
+        `Krypto Markt- und KI-Radar Briefing. Hinweis: Alle Angaben sind rein informativ und stellen keine Finanzberatung dar. Bitcoin steht aktuell bei ${{btcStr}} Euro, Ethereum bei ${{ethStr}} Euro.`,
+        `Der Bitcoin Markt-Index liegt bei ${{SPEECH_META.btc_score}} von 100 Punkten: ${{SPEECH_META.btc_status}}. ${{SPEECH_META.advice}}`,
         `Ethereum liegt bei ${{SPEECH_META.eth_score}} von 100 Punkten: ${{SPEECH_META.eth_status}}.`,
         `Positiver Rückenwind: ${{SPEECH_META.good}}`,
         `Gegenwind und Vorsicht: ${{SPEECH_META.bad}}`
@@ -1737,7 +2054,7 @@ window.addEventListener('beforeunload', () => {{
 """
     with open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
-    print(f"Premium 2-Seiten Krypto Dashboard v8.3 (mit Vorlesefunktion) erstellt: {HTML_PATH}")
+    print(f"Krypto Markt- & KI-Radar v9.0 (Public Edition, keine Finanzberatung) erstellt: {HTML_PATH}")
 
 
 def main():
@@ -1756,6 +2073,7 @@ def main():
     eurusd = float(df["EURUSD"].iloc[-1]) if "EURUSD" in df else 1.08
     power_law = calc_power_law(float(df["BTC_EUR"].iloc[-1]), eurusd)
     zoom_out = calc_zoom_out_3y(df)
+    macro_events = get_upcoming_macro_events(4)
 
     print("Trainiere 3-fach KI-Ensemble für Bitcoin (BTC) mit Purge-Gap Backtest...")
     btc_preds, top_drivers = train_and_predict_asset(df, feat, "BTC_EUR", HORIZONS)
@@ -1774,7 +2092,7 @@ def main():
     generate_html(
         df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info, eth_score_info,
         audit_summary, fng, de_news, intl_news, halving, onchain, deriv, dom, hash_rib,
-        seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out
+        seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out, macro_events
     )
 
 
