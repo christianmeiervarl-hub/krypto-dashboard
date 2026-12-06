@@ -1,0 +1,37 @@
+name: Update Krypto Dashboard
+
+on:
+  schedule:
+    - cron: '0 */3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repository laden
+        uses: actions/checkout@v4
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Pakete installieren
+        run: pip install numpy pandas scikit-learn
+
+      - name: Dashboard aktualisieren
+        run: |
+          python btc_makro_dashboard.py
+          cp dashboard.html index.html
+
+      - name: Neue Dateien speichern
+        run: |
+          git config user.name "Dashboard Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add index.html dashboard.html prognose_log.csv
+          git diff --staged --quiet || git commit -m "Automatisches Dashboard-Update"
+          git push
