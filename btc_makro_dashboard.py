@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 try:
-    from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
+    from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor, ExtraTreesRegressor
     HAS_SKLEARN = True
 except ImportError:
     HAS_SKLEARN = False
@@ -22,13 +22,20 @@ HTML_PATH = os.path.join(BASE_DIR, "dashboard.html")
 LOG_PATH = os.path.join(BASE_DIR, "prognose_log.csv")
 
 TICKERS = {
-    # Kern-Assets
+    # Kern-Assets (Krypto & Rohstoffe)
     "BTC_EUR": "BTC-EUR",
     "BTC_USD": "BTC-USD",
     "ETH_EUR": "ETH-EUR",
+    "ETH_USD": "ETH-USD",
     "GOLD": "GC=F",
     "SILVER": "SI=F",
     "OIL": "CL=F",
+
+    # Krypto-Aktien (Institutioneller Vorlauf)
+    "MSTR": "MSTR",
+    "COIN": "COIN",
+    "MARA": "MARA",
+    "CLSK": "CLSK",
 
     # Vermögensverwalter & Krypto-ETFs
     "BLK": "BLK",
@@ -55,7 +62,8 @@ TICKERS = {
     "DBK": "DBK.DE",
     "CBK": "CBK.DE",
 
-    # Zentralbanken, Währungen & Wirtschaftsräume
+    # Zentralbanken, Volatilität, Währungen & Wirtschaftsräume
+    "VIX": "^VIX",
     "US10Y": "^TNX",
     "DXY": "DX-Y.NYB",
     "EURUSD": "EURUSD=X",
@@ -75,6 +83,7 @@ TICKERS = {
 }
 
 ACTOR_GROUPS = {
+    "Krypto-Aktien (US Vorlauf)": ["MSTR", "COIN", "MARA", "CLSK"],
     "Asset Manager & ETFs": ["BLK", "STT", "IBIT", "FBTC"],
     "Großinvestoren, PE & VC": ["BRK", "BX", "KKR", "APO", "CG", "SFTBY"],
     "Globale & Euro-Banken": ["JPM", "GS", "MS", "BAC", "C", "UBS", "BK", "DBK", "CBK"],
@@ -86,19 +95,23 @@ ACTOR_GROUPS = {
 FEATURE_LABELS = {
     "DIST_200DMA": "Abstand 200-Tage-Linie",
     "DIST_50WMA": "Abstand 50-Wochen-Linie",
-    "RSI_14": "RSI (14 Tage)",
+    "RSI_14": "RSI (14T Wilder)",
+    "BB_WIDTH": "Bollinger-Squeeze (Vola)",
     "BTC_RET_7D": "BTC Momentum (7T)",
     "BTC_RET_30D": "BTC Momentum (30T)",
     "ETH_BTC_14D": "ETH/BTC Stärke (14T)",
+    "IDX_CRYPTO_EQ": "Krypto-Aktien (MSTR/COIN)",
     "IDX_ASSET_MGR": "Asset Manager & ETFs",
     "IDX_PE_VC": "Großinvestoren / PE / VC",
     "IDX_BANKS": "Globale & Euro-Banken",
     "IDX_REGIONS": "Welt-Aktienmärkte",
     "IDX_METALS": "Gold, Silber & Öl",
-    "IDX_INFRA": "Infrastruktur & Ratings",
-    "US10Y_CHG_30D": "US-10J-Zinsdruck (30T)",
+    "VIX_LVL": "Wall-Street Angst (VIX)",
+    "REAL10Y_CHG_30D": "US-Realzins-Druck (30T)",
     "DXY_RET_30D": "US-Dollar-Index (DXY)",
     "STABLE_CHG_30D": "Stablecoin-Liquidität (30T)",
+    "NET_LIQ_CHG_30D": "Fed Net Liquidity (30T)",
+    "NET_LIQ_LAG_45D": "Fed Net Liquidity (45T Lag)",
     "M2_YOY": "Fed M2-Geldmenge (YoY)",
     "HY_SPREAD": "US Kreditstress (High-Yield)",
 }
@@ -116,21 +129,45 @@ HORIZONS = [
     ("12 Wochen", 84, "Trend-Indikator"),
 ]
 
-RSS_FEEDS = [
+DE_EXPERT_FEEDS = [
+    ("Blocktrainer.de", "https://www.blocktrainer.de/feed/"),
+    ("BTC-ECHO", "https://www.btc-echo.de/feed/"),
+]
+
+INTL_RSS_FEEDS = [
     ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("Cointelegraph", "https://cointelegraph.com/rss"),
 ]
 
 
-def calc_rsi(series: pd.Series, period: int = 14) -> pd.Series:
+def fmt_de(val, decimals: int = 0, suffix: str = "") -> str:
+    """Formatiert Zahlen sauber nach deutschem Standard (z.B. 82.450 € oder +3,4 %)."""
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return "n/a"
+    s = f"{float(val):,.{decimals}f}".replace(",", "_").replace(".", ",").replace("_", ".")
+    return f"{s}{suffix}"
+
+
+def fmt_de_signed(val, decimals: int = 1, suffix: str = "") -> str:
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return "n/a"
+    v = float(val)
+    sign = "+" if v >= 0 else ""
+    return f"{sign}{fmt_de(v, decimals, suffix)}"
+
+
+def calc_rsi_wilder(series: pd.Series, period: int = 14) -> pd.Series:
+    """Berechnet den exakten Wilder-RSI (identisch zu TradingView & Börsen-Charts)."""
     delta = series.diff()
-    gain = delta.clip(lower=0).rolling(window=period).mean()
-    loss = (-delta.clip(upper=0)).rolling(window=period).mean()
-    rs = gain / loss.replace(0, np.nan)
-    return 100 - (100 / (1 + rs))
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+    avg_gain = gain.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+    return 100.0 - (100.0 / (1.0 + rs))
 
 
-def fetch_yahoo_direct(key: str, symbol: str, range_str: str = "3y") -> tuple:
+def fetch_yahoo_ohlc(key: str, symbol: str, range_str: str = "3y") -> tuple:
     enc = urllib.parse.quote(symbol, safe="")
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{enc}?range={range_str}&interval=1d"
     try:
@@ -139,19 +176,22 @@ def fetch_yahoo_direct(key: str, symbol: str, range_str: str = "3y") -> tuple:
             data = json.loads(resp.read().decode("utf-8"))
         result = data.get("chart", {}).get("result")
         if not result:
-            return key, None
+            return key, None, None, None
         res0 = result[0]
         timestamps = res0.get("timestamp", [])
         quotes = res0.get("indicators", {}).get("quote", [{}])[0]
         closes = quotes.get("close", [])
+        highs = quotes.get("high", [])
+        lows = quotes.get("low", [])
         if not timestamps or not closes:
-            return key, None
+            return key, None, None, None
         dates = pd.to_datetime(timestamps, unit="s").normalize()
-        s = pd.Series(closes, index=dates, dtype=float).dropna()
-        s = s.groupby(level=0).last().sort_index()
-        return key, s
+        s_close = pd.Series(closes, index=dates, dtype=float).dropna().groupby(level=0).last().sort_index()
+        s_high = pd.Series(highs, index=dates, dtype=float).dropna().groupby(level=0).max().sort_index() if highs else s_close
+        s_low = pd.Series(lows, index=dates, dtype=float).dropna().groupby(level=0).min().sort_index() if lows else s_close
+        return key, s_close, s_high, s_low
     except Exception:
-        return key, None
+        return key, None, None, None
 
 
 def fetch_fred_series(series_id: str, calendar_index: pd.DatetimeIndex) -> pd.Series:
@@ -171,6 +211,31 @@ def fetch_fred_series(series_id: str, calendar_index: pd.DatetimeIndex) -> pd.Se
         return pd.Series(index=calendar_index, dtype=float)
 
 
+def fetch_hash_ribbons() -> dict:
+    url = "https://api.blockchain.info/charts/hash-rate?timespan=180days&format=json"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        vals = data.get("values", [])
+        if len(vals) < 65:
+            return {"status": "n/a", "sma30": None, "sma60": None, "signal": "warn"}
+        s = pd.Series([float(v["y"]) for v in vals])
+        sma30 = float(s.rolling(30).mean().iloc[-1])
+        sma60 = float(s.rolling(60).mean().iloc[-1])
+        sma30_prev = float(s.rolling(30).mean().iloc[-5])
+        sma60_prev = float(s.rolling(60).mean().iloc[-5])
+        if sma30 > sma60 and sma30_prev <= sma60_prev:
+            status, sig = "KAUFSIGNAL (Kapitulation beendet)", "good"
+        elif sma30 > sma60:
+            status, sig = "GESUND (Miner-Wachstum)", "good"
+        else:
+            status, sig = "MINER-KAPITULATION (Stress)", "bad"
+        return {"status": status, "sma30": round(sma30 / 1e6, 1), "sma60": round(sma60 / 1e6, 1), "signal": sig}
+    except Exception:
+        return {"status": "n/a", "sma30": None, "sma60": None, "signal": "warn"}
+
+
 def fetch_global_crypto_dominance() -> dict:
     url = "https://api.coingecko.com/api/v3/global"
     try:
@@ -184,32 +249,42 @@ def fetch_global_crypto_dominance() -> dict:
             "eth_dom": round(float(mcap_pct.get("eth", 0.0)), 2) if "eth" in mcap_pct else None,
             "total_mcap_eur": float(total_mcap_eur) if total_mcap_eur else None,
         }
-    except Exception as e:
-        print(f"Hinweis CoinGecko Global: {e}")
+    except Exception:
         return {"btc_dom": None, "eth_dom": None, "total_mcap_eur": None}
 
 
-def fetch_funding_rate() -> dict:
+def fetch_derivatives_info() -> dict:
+    info = {"btc_fr": None, "btc_ann": None, "btc_oi_mrd": None, "source": "n/a"}
     try:
-        url = "https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request("https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP", headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        rate = float(data["data"][0]["fundingRate"]) * 100.0
-        return {"rate_8h": round(rate, 4), "annual_pct": round(rate * 3 * 365, 1), "source": "OKX"}
+            d = json.loads(resp.read().decode("utf-8"))
+        rate = float(d["data"][0]["fundingRate"]) * 100.0
+        info["btc_fr"] = round(rate, 4)
+        info["btc_ann"] = round(rate * 3 * 365, 1)
+        info["source"] = "OKX"
     except Exception:
-        pass
+        try:
+            req = urllib.request.Request("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                d = json.loads(resp.read().decode("utf-8"))
+            rate = float(d["lastFundingRate"]) * 100.0
+            info["btc_fr"] = round(rate, 4)
+            info["btc_ann"] = round(rate * 3 * 365, 1)
+            info["source"] = "Binance"
+        except Exception:
+            pass
 
     try:
-        url = "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request("https://www.okx.com/api/v5/public/open-interest?instType=SWAP&uly=BTC-USDT", headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        rate = float(data["lastFundingRate"]) * 100.0
-        return {"rate_8h": round(rate, 4), "annual_pct": round(rate * 3 * 365, 1), "source": "Binance"}
-    except Exception as e:
-        print(f"Hinweis Funding-Rate API: {e}")
-        return {"rate_8h": None, "annual_pct": None, "source": "n/a"}
+            d = json.loads(resp.read().decode("utf-8"))
+        oi_usd = float(d["data"][0].get("oiUsd", 0.0))
+        if oi_usd > 0:
+            info["btc_oi_mrd"] = round(oi_usd / 1e9, 2)
+    except Exception:
+        pass
+    return info
 
 
 def fetch_mempool_onchain() -> dict:
@@ -220,18 +295,16 @@ def fetch_mempool_onchain() -> dict:
             fees = json.loads(resp.read().decode("utf-8"))
             info["fee_fast"] = fees.get("fastestFee")
             info["fee_half"] = fees.get("halfHourFee")
-    except Exception as e:
-        print(f"Hinweis Mempool Fees: {e}")
-
+    except Exception:
+        pass
     try:
         req = urllib.request.Request("https://mempool.space/api/v1/difficulty-adjustment", headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=8) as resp:
             diff = json.loads(resp.read().decode("utf-8"))
             info["diff_change"] = round(float(diff.get("difficultyChange", 0.0)), 2)
             info["diff_progress"] = round(float(diff.get("progressPercent", 0.0)), 1)
-    except Exception as e:
-        print(f"Hinweis Mempool Difficulty: {e}")
-
+    except Exception:
+        pass
     return info
 
 
@@ -252,8 +325,7 @@ def fetch_stablecoin_mcap(calendar_index: pd.DatetimeIndex) -> pd.Series:
             return pd.Series(index=calendar_index, dtype=float)
         s = pd.Series(dict(rows)).groupby(level=0).last().sort_index()
         return s.reindex(calendar_index).ffill().bfill()
-    except Exception as e:
-        print(f"Hinweis Stablecoin-API: {e}")
+    except Exception:
         return pd.Series(index=calendar_index, dtype=float)
 
 
@@ -265,22 +337,21 @@ def fetch_fear_and_greed() -> dict:
             data = json.loads(resp.read().decode("utf-8"))
         item = data["data"][0]
         return {"value": int(item["value"]), "label": str(item["value_classification"])}
-    except Exception as e:
-        print(f"Hinweis Fear & Greed API: {e}")
+    except Exception:
         return {"value": None, "label": "n/a"}
 
 
-def fetch_crypto_news(max_items: int = 6) -> list:
-    pos_words = ["surge", "rally", "inflow", "approve", "bull", "gain", "record", "adoption", "cut", "rise"]
-    neg_words = ["crash", "drop", "outflow", "fear", "panic", "hack", "ban", "hike", "fall", "plunge", "quantum", "sell-off"]
+def fetch_rss_list(feed_list: list, per_feed: int = 4, max_items: int = 6) -> list:
+    pos_words = ["surge", "rally", "inflow", "approve", "bull", "gain", "record", "adoption", "cut", "rise", "rekord", "zufluss", "steigt", "chance", "bullisch"]
+    neg_words = ["crash", "drop", "outflow", "fear", "panic", "hack", "ban", "hike", "fall", "plunge", "sell-off", "absturz", "panik", "abfluss", "fällt", "warnung", "krise"]
     items = []
-    for source, url in RSS_FEEDS:
+    for source, url in feed_list:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with urllib.request.urlopen(req, timeout=9) as resp:
                 xml_data = resp.read()
             root = ET.fromstring(xml_data)
-            for item in root.findall(".//item")[:4]:
+            for item in root.findall(".//item")[:per_feed]:
                 title = (item.findtext("title") or "").strip()
                 link = (item.findtext("link") or "#").strip()
                 if not title:
@@ -293,7 +364,7 @@ def fetch_crypto_news(max_items: int = 6) -> list:
                 elif p_cnt > n_cnt:
                     mood, m_color = "Positiv", "#22c55e"
                 else:
-                    mood, m_color = "Neutral", "#94a3b8"
+                    mood, m_color = "Info", "#38bdf8"
                 items.append({"source": source, "title": title, "link": link, "mood": mood, "color": m_color})
         except Exception as e:
             print(f"Hinweis RSS ({source}): {e}")
@@ -310,37 +381,133 @@ def get_halving_cycle_info() -> dict:
     return {"days_since": days_since, "days_left": max(0, (est_next_halving - today).days), "pct": round(pct, 1)}
 
 
-def fetch_all_data() -> pd.DataFrame:
-    print(f"Lade {len(TICKERS)} globale Markt- & Akteurs-Quellen direkt (5J BTC für 200-Wochen-Linie)...")
-    series_dict = {}
+def calc_power_law(btc_eur: float, eurusd: float) -> dict:
+    """Bitcoin Power-Law Langfrist-Korridor seit Genesis-Block (03.01.2009)."""
+    days = (date.today() - date(2009, 1, 3)).days
+    fair_usd = (10 ** -17.0159) * (days ** 5.82)
+    rate = eurusd if (eurusd and eurusd > 0.5) else 1.08
+    fair_eur = fair_usd / rate
+    support_eur = fair_eur * 0.42
+    top_eur = fair_eur * 3.00
+    diff_pct = (btc_eur / fair_eur - 1.0) * 100.0
+    pos = (np.log(max(btc_eur, 1.0)) - np.log(support_eur)) / max(np.log(top_eur) - np.log(support_eur), 1e-6) * 100.0
+    pos = round(float(np.clip(pos, 0, 100)), 0)
+
+    if btc_eur <= fair_eur * 0.65:
+        zone, z_color = "STARKE UNTERBEWERTUNG (Boden-Zone)", "#22c55e"
+    elif btc_eur <= fair_eur * 1.15:
+        zone, z_color = "FAIRER LANGFRIST-KORRIDOR", "#84cc16"
+    elif btc_eur <= fair_eur * 2.00:
+        zone, z_color = "ERHÖHTE BEWERTUNG (Bullen-Phase)", "#eab308"
+    else:
+        zone, z_color = "BLASEN-ZONE (Historisch stark überhitzt)", "#ef4444"
+
+    return {
+        "days": days,
+        "support_eur": round(support_eur, 0),
+        "fair_eur": round(fair_eur, 0),
+        "top_eur": round(top_eur, 0),
+        "diff_pct": round(diff_pct, 1),
+        "pos_pct": pos,
+        "zone": zone,
+        "color": z_color,
+    }
+
+
+def calc_zoom_out_3y(df: pd.DataFrame) -> list:
+    items = [
+        ("Bitcoin (BTC €)", "BTC_EUR", "#f59e0b"),
+        ("Ethereum (ETH €)", "ETH_EUR", "#38bdf8"),
+        ("Gold (COMEX)", "GOLD", "#eab308"),
+        ("S&P 500 (US-Aktien)", "SP500", "#a855f7"),
+    ]
+    sub = df.tail(1095)
+    out = []
+    for label, col, col_hex in items:
+        if col in sub.columns and sub[col].notna().sum() > 200:
+            s = sub[col].dropna()
+            ret = (float(s.iloc[-1]) / float(s.iloc[0]) - 1.0) * 100.0
+            out.append({"label": label, "ret": round(ret, 1), "color": col_hex})
+    return out
+
+
+def fetch_all_data():
+    print(f"Lade {len(TICKERS)} globale Markt- & Krypto-Quellen (inkl. OHLC Hoch/Tief & 5J Historie)...")
+    close_dict, high_dict, low_dict = {}, {}, {}
     with ThreadPoolExecutor(max_workers=8) as ex:
         futures = [
-            ex.submit(fetch_yahoo_direct, k, sym, "5y" if k == "BTC_EUR" else "3y")
+            ex.submit(fetch_yahoo_ohlc, k, sym, "5y" if k in ("BTC_EUR", "ETH_EUR") else "3y")
             for k, sym in TICKERS.items()
         ]
         for fut in as_completed(futures):
-            k, s = fut.result()
-            if s is not None and not s.empty:
-                series_dict[k] = s
+            k, sc, sh, sl = fut.result()
+            if sc is not None and not sc.empty:
+                close_dict[k] = sc
+                if k in ("BTC_EUR", "ETH_EUR"):
+                    high_dict[k] = sh
+                    low_dict[k] = sl
 
-    if "BTC_EUR" not in series_dict:
+    if "BTC_EUR" not in close_dict:
         raise RuntimeError("BTC-EUR Daten konnten nicht geladen werden. Bitte Internetverbindung prüfen.")
 
-    btc_idx = series_dict["BTC_EUR"].index
+    btc_idx = close_dict["BTC_EUR"].index
     df = pd.DataFrame(index=btc_idx)
-    for k, s in series_dict.items():
+    for k, s in close_dict.items():
         df[k] = s.reindex(btc_idx).ffill().bfill()
 
-    print(f"{len(series_dict)}/{len(TICKERS)} Marktquellen erfolgreich geladen.")
-    print("Lade amtliche Fed-Daten (M2, Leitzins, Zinskurve T10Y2Y & Kreditstress High-Yield via FRED)...")
+    ohlc = {}
+    for asset in ("BTC_EUR", "ETH_EUR"):
+        if asset in close_dict:
+            ohlc[asset] = pd.DataFrame({
+                "close": close_dict[asset].reindex(btc_idx).ffill().bfill(),
+                "high": high_dict[asset].reindex(btc_idx).ffill().bfill(),
+                "low": low_dict[asset].reindex(btc_idx).ffill().bfill(),
+            })
+
+    print(f"{len(close_dict)}/{len(TICKERS)} Marktquellen erfolgreich geladen.")
+    print("Lade amtliche Fed-Daten (Net Liquidity WALCL/TGA/RRP, Realzins DFII10, M2, Leitzins, High-Yield)...")
     df["FRED_M2"] = fetch_fred_series("M2SL", df.index)
     df["FRED_DFF"] = fetch_fred_series("DFF", df.index)
     df["FRED_T10Y2Y"] = fetch_fred_series("T10Y2Y", df.index)
     df["FRED_HY"] = fetch_fred_series("BAMLH0A0HYM2", df.index)
+    df["FRED_REAL10Y"] = fetch_fred_series("DFII10", df.index)
+
+    walcl = fetch_fred_series("WALCL", df.index)
+    tga = fetch_fred_series("WTREGEN", df.index)
+    rrp = fetch_fred_series("RRPONTSYD", df.index) * 1000.0
+    if walcl.notna().sum() > 100:
+        df["FED_NET_LIQ"] = (walcl - tga.fillna(0) - rrp.fillna(0)) / 1e6
+    else:
+        df["FED_NET_LIQ"] = np.nan
 
     print("Lade Stablecoin-Liquiditätsdaten (Tether/Circle via DeFiLlama)...")
     df["STABLE_USD"] = fetch_stablecoin_mcap(df.index)
-    return df
+    return df, ohlc
+
+
+def calc_price_extremes(ohlc_df: pd.DataFrame) -> list:
+    cur = float(ohlc_df["close"].iloc[-1])
+    periods = [
+        ("Heute (24h)", 1),
+        ("7 Tage (Woche)", 7),
+        ("30 Tage (Monat)", 30),
+        ("365 Tage (1 Jahr)", 365),
+        ("5 Jahre (Zyklus)", len(ohlc_df)),
+    ]
+    rows = []
+    for label, n in periods:
+        sub = ohlc_df.tail(n)
+        hi = float(sub["high"].max())
+        lo = float(sub["low"].min())
+        dist_hi = (cur / hi - 1.0) * 100.0 if hi > 0 else 0.0
+        dist_lo = (cur / lo - 1.0) * 100.0 if lo > 0 else 0.0
+        pos_pct = ((cur - lo) / max(hi - lo, 1e-9)) * 100.0
+        rows.append({
+            "label": label, "low": lo, "high": hi,
+            "dist_hi": round(dist_hi, 1), "dist_lo": round(dist_lo, 1),
+            "pos_pct": round(float(np.clip(pos_pct, 0, 100)), 0),
+        })
+    return rows
 
 
 def group_return_30d(df: pd.DataFrame, keys: list) -> pd.Series:
@@ -361,19 +528,36 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     btc_weekly = btc.resample("W-SUN").last()
     feat["WMA_50"] = btc_weekly.rolling(50).mean().reindex(df.index).ffill()
     feat["DIST_50WMA"] = (btc / feat["WMA_50"] - 1.0) * 100.0
-
     feat["WMA_200"] = btc_weekly.rolling(200, min_periods=120).mean().reindex(df.index).ffill()
     feat["DIST_200WMA"] = (btc / feat["WMA_200"] - 1.0) * 100.0
 
-    feat["RSI_14"] = calc_rsi(btc, 14)
+    sma20 = btc.rolling(20).mean()
+    std20 = btc.rolling(20).std()
+    feat["BB_WIDTH"] = ((4.0 * std20) / sma20.replace(0, np.nan)) * 100.0
+
+    feat["RSI_14"] = calc_rsi_wilder(btc, 14)
     feat["BTC_RET_7D"] = btc.pct_change(7) * 100.0
     feat["BTC_RET_30D"] = btc.pct_change(30) * 100.0
-    feat["ETH_BTC_14D"] = (df["ETH_EUR"] / btc).pct_change(14) * 100.0 if "ETH_EUR" in df else 0.0
+
+    if "ETH_EUR" in df:
+        eth = df["ETH_EUR"]
+        feat["ETH_SMA_200"] = eth.rolling(200).mean()
+        eth_weekly = eth.resample("W-SUN").last()
+        feat["ETH_WMA_50"] = eth_weekly.rolling(50).mean().reindex(df.index).ffill()
+        feat["ETH_WMA_200"] = eth_weekly.rolling(200, min_periods=120).mean().reindex(df.index).ffill()
+        feat["ETH_MAYER"] = eth / feat["ETH_SMA_200"]
+        feat["ETH_RSI_14"] = calc_rsi_wilder(eth, 14)
+        feat["ETH_BTC_RATIO"] = eth / btc
+        feat["ETH_BTC_14D"] = feat["ETH_BTC_RATIO"].pct_change(14) * 100.0
+    else:
+        feat["ETH_SMA_200"], feat["ETH_WMA_50"], feat["ETH_WMA_200"] = np.nan, np.nan, np.nan
+        feat["ETH_MAYER"], feat["ETH_RSI_14"], feat["ETH_BTC_RATIO"], feat["ETH_BTC_14D"] = 1.0, 50.0, 0.0, 0.0
 
     feat["VOL_30D"] = btc.pct_change().rolling(30).std() * np.sqrt(365) * 100.0
     rolling_high = btc.rolling(365, min_periods=30).max()
     feat["DRAWDOWN_365"] = (btc / rolling_high - 1.0) * 100.0
 
+    feat["IDX_CRYPTO_EQ"] = group_return_30d(df, ACTOR_GROUPS["Krypto-Aktien (US Vorlauf)"])
     feat["IDX_ASSET_MGR"] = group_return_30d(df, ACTOR_GROUPS["Asset Manager & ETFs"])
     feat["IDX_PE_VC"] = group_return_30d(df, ACTOR_GROUPS["Großinvestoren, PE & VC"])
     feat["IDX_BANKS"] = group_return_30d(df, ACTOR_GROUPS["Globale & Euro-Banken"])
@@ -381,122 +565,271 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     feat["IDX_METALS"] = group_return_30d(df, ACTOR_GROUPS["Edelmetalle & Rohstoffe"])
     feat["IDX_INFRA"] = group_return_30d(df, ACTOR_GROUPS["Marktinfrastruktur & Ratings"])
 
-    feat["US10Y_CHG_30D"] = df["US10Y"].diff(30).fillna(0.0) if "US10Y" in df else 0.0
+    feat["VIX_LVL"] = df["VIX"].fillna(18.0) if "VIX" in df else 18.0
+    feat["REAL10Y_CHG_30D"] = df["FRED_REAL10Y"].diff(30).fillna(0.0) if "FRED_REAL10Y" in df else 0.0
     feat["DXY_RET_30D"] = df["DXY"].pct_change(30).fillna(0.0) * 100.0 if "DXY" in df else 0.0
     feat["STABLE_CHG_30D"] = (
         df["STABLE_USD"].pct_change(30).fillna(0.0) * 100.0
-        if "STABLE_USD" in df and df["STABLE_USD"].notna().sum() > 40
-        else 0.0
+        if "STABLE_USD" in df and df["STABLE_USD"].notna().sum() > 40 else 0.0
     )
+    feat["NET_LIQ_CHG_30D"] = (
+        df["FED_NET_LIQ"].pct_change(30).fillna(0.0) * 100.0
+        if "FED_NET_LIQ" in df and df["FED_NET_LIQ"].notna().sum() > 40 else 0.0
+    )
+    feat["NET_LIQ_LAG_45D"] = feat["NET_LIQ_CHG_30D"].shift(45).fillna(0.0)
     feat["M2_YOY"] = (
         df["FRED_M2"].pct_change(365).fillna(0.0) * 100.0
-        if "FRED_M2" in df and df["FRED_M2"].notna().sum() > 370
-        else 0.0
+        if "FRED_M2" in df and df["FRED_M2"].notna().sum() > 370 else 0.0
     )
     feat["HY_SPREAD"] = df["FRED_HY"].fillna(4.0) if "FRED_HY" in df else 4.0
     return feat
 
 
-def evaluate_signals(latest: pd.Series, f_latest: pd.Series, fng: dict, onchain: dict, funding: dict, dom: dict) -> dict:
-    """Bewertet jeden einzelnen Kennwert klar für die Langfrist- & DCA-Strategie (gut / neutral / Gegenwind)."""
-    sigs = {}
-    good_list = []
-    bad_list = []
+def _ridge_fit_predict(X_tr: np.ndarray, y_tr: np.ndarray, X_te: np.ndarray, alpha: float = 25.0):
+    mean = X_tr.mean(axis=0)
+    std = X_tr.std(axis=0)
+    std[std == 0] = 1.0
+    X_tr_s = (X_tr - mean) / std
+    X_te_s = (X_te - mean) / std
+    A = X_tr_s.T @ X_tr_s + alpha * np.eye(X_tr_s.shape[1])
+    w = np.linalg.solve(A, X_tr_s.T @ (y_tr - y_tr.mean()))
+    return y_tr.mean() + X_te_s @ w, np.abs(w)
+
+
+def train_and_predict_asset(df: pd.DataFrame, feat: pd.DataFrame, target_col: str, horizons_list: list):
+    """3-fach KI-Ensemble mit sauberem Purge-Gap im Backtest (kein Data-Leakage)."""
+    df_t = df.tail(1095)
+    feat_t = feat.tail(1095)
+    feature_cols = list(FEATURE_LABELS.keys())
+    clean_X = feat_t[feature_cols].replace([np.inf, -np.inf], np.nan).ffill().bfill()
+    latest_X = clean_X.iloc[[-1]]
+    current_price = float(df_t[target_col].iloc[-1])
+
+    predictions, top_drivers = [], []
+    for label, days, risk_note in horizons_list:
+        target = (df_t[target_col].shift(-days) / df_t[target_col] - 1.0) * 100.0
+        train_df = clean_X.copy()
+        train_df["TARGET"] = target
+        train_df = train_df.dropna()
+
+        if len(train_df) < 140:
+            pred_pct, p25, p75, prob_up, bt_acc = 0.0, 0.0, 0.0, 50.0, None
+        elif HAS_SKLEARN:
+            # Purge-Gap von `days` verhindert Überlappung von Trainings- und Test-Zielzeiträumen
+            test_len = 100
+            split_idx = max(80, len(train_df) - test_len)
+            purge_end = max(60, split_idx - days)
+            bt_tr, bt_te = train_df.iloc[:purge_end], train_df.iloc[split_idx:]
+
+            bt_rf = RandomForestRegressor(n_estimators=80, max_depth=6, min_samples_leaf=5, random_state=42, n_jobs=-1)
+            bt_gb = GradientBoostingRegressor(n_estimators=70, max_depth=3, learning_rate=0.05, random_state=42)
+            bt_et = ExtraTreesRegressor(n_estimators=80, max_depth=7, min_samples_leaf=5, random_state=42, n_jobs=-1)
+            bt_rf.fit(bt_tr[feature_cols], bt_tr["TARGET"])
+            bt_gb.fit(bt_tr[feature_cols], bt_tr["TARGET"])
+            bt_et.fit(bt_tr[feature_cols], bt_tr["TARGET"])
+            bt_preds = (bt_rf.predict(bt_te[feature_cols]) + bt_gb.predict(bt_te[feature_cols]) + bt_et.predict(bt_te[feature_cols])) / 3.0
+            bt_acc = round(float(np.mean((bt_preds > 0) == (bt_te["TARGET"].values > 0)) * 100.0), 0)
+
+            rf = RandomForestRegressor(n_estimators=120, max_depth=6, min_samples_leaf=5, random_state=42, n_jobs=-1)
+            gb = GradientBoostingRegressor(n_estimators=90, max_depth=3, learning_rate=0.05, random_state=42)
+            et = ExtraTreesRegressor(n_estimators=120, max_depth=7, min_samples_leaf=5, random_state=42, n_jobs=-1)
+            rf.fit(train_df[feature_cols], train_df["TARGET"])
+            gb.fit(train_df[feature_cols], train_df["TARGET"])
+            et.fit(train_df[feature_cols], train_df["TARGET"])
+
+            rf_trees = np.array([t.predict(latest_X.values)[0] for t in rf.estimators_])
+            et_trees = np.array([t.predict(latest_X.values)[0] for t in et.estimators_])
+            all_trees = np.concatenate([rf_trees, et_trees])
+            gb_pred = float(gb.predict(latest_X)[0])
+
+            pred_pct = 0.35 * float(np.mean(rf_trees)) + 0.35 * gb_pred + 0.30 * float(np.mean(et_trees))
+            p25 = float(np.percentile(all_trees, 25))
+            p75 = float(np.percentile(all_trees, 75))
+            prob_up = float(np.mean(all_trees > 0) * 100.0)
+
+            if days == 28:
+                comb_imp = (rf.feature_importances_ + gb.feature_importances_ + et.feature_importances_) / 3.0
+                imps = sorted(zip(feature_cols, comb_imp), key=lambda x: x[1], reverse=True)[:7]
+                top_drivers = [{"label": FEATURE_LABELS[k], "pct": round(float(v) * 100.0, 1)} for k, v in imps]
+        else:
+            test_len = 100
+            split_idx = max(80, len(train_df) - test_len)
+            purge_end = max(60, split_idx - days)
+            bt_tr, bt_te = train_df.iloc[:purge_end], train_df.iloc[split_idx:]
+            bt_preds, _ = _ridge_fit_predict(bt_tr[feature_cols].values, bt_tr["TARGET"].values, bt_te[feature_cols].values)
+            bt_acc = round(float(np.mean((bt_preds > 0) == (bt_te["TARGET"].values > 0)) * 100.0), 0)
+            full_pred, weights = _ridge_fit_predict(train_df[feature_cols].values, train_df["TARGET"].values, latest_X[feature_cols].values)
+            pred_pct = float(np.clip(full_pred[0], -50.0, 80.0))
+            resid_std = float(np.std(bt_te["TARGET"].values - bt_preds))
+            p25, p75 = pred_pct - 0.67 * resid_std, pred_pct + 0.67 * resid_std
+            prob_up = float(np.clip(50.0 + (pred_pct / max(resid_std, 1.0)) * 25.0, 5.0, 95.0))
+            if days == 28:
+                w_norm = weights / max(weights.sum(), 1e-9)
+                imps = sorted(zip(feature_cols, w_norm), key=lambda x: x[1], reverse=True)[:7]
+                top_drivers = [{"label": FEATURE_LABELS[k], "pct": round(float(v) * 100.0, 1)} for k, v in imps]
+
+        predictions.append({
+            "label": label, "days": days,
+            "pred_pct": round(pred_pct, 2),
+            "pred_price_eur": round(current_price * (1.0 + pred_pct / 100.0), 0),
+            "low_eur": round(current_price * (1.0 + p25 / 100.0), 0),
+            "high_eur": round(current_price * (1.0 + p75 / 100.0), 0),
+            "prob_up": round(prob_up, 1), "bt_acc": bt_acc, "risk_note": risk_note,
+        })
+    return predictions, top_drivers
+
+
+def calculate_buy_score(feat_latest: pd.Series, predictions: list, fng: dict, deriv: dict, hash_rib: dict):
+    score = 50.0
+    mayer = float(feat_latest["MAYER_MULTIPLE"])
+    if mayer <= 0.75: score += 18
+    elif mayer <= 0.90: score += 11
+    elif mayer <= 1.05: score += 4
+    elif mayer >= 1.50: score -= 18
+    elif mayer >= 1.25: score -= 11
+
+    dist_50w = float(feat_latest["DIST_50WMA"])
+    if dist_50w <= -15: score += 9
+    elif dist_50w <= 0: score += 5
+    elif dist_50w >= 35: score -= 9
+
+    if pd.notna(feat_latest.get("DIST_200WMA")) and float(feat_latest["DIST_200WMA"]) <= 10.0:
+        score += 7
+
+    rsi = float(feat_latest["RSI_14"])
+    if rsi < 25: score += 11
+    elif rsi < 35: score += 7
+    elif rsi > 75: score -= 14
+    elif rsi > 65: score -= 7
+
+    fng_val = fng.get("value")
+    if fng_val is not None:
+        if fng_val <= 20: score += 9
+        elif fng_val <= 35: score += 5
+        elif fng_val >= 80: score -= 9
+        elif fng_val >= 65: score -= 5
+
+    fr = deriv.get("btc_fr")
+    if fr is not None:
+        if fr < 0.0: score += 5
+        elif fr > 0.04: score -= 6
+
+    if hash_rib.get("signal") == "good": score += 4
+    elif hash_rib.get("signal") == "bad": score -= 3
+
+    if float(feat_latest["NET_LIQ_CHG_30D"]) > 1.0: score += 5
+    elif float(feat_latest["NET_LIQ_CHG_30D"]) < -1.5: score -= 5
+
+    if float(feat_latest["STABLE_CHG_30D"]) > 2.0: score += 4
+    elif float(feat_latest["STABLE_CHG_30D"]) < -2.0: score -= 4
+
+    mid_probs = [p["prob_up"] for p in predictions if p["days"] >= 28]
+    avg_mid_prob = np.mean(mid_probs) if mid_probs else 50.0
+    if avg_mid_prob >= 60: score += 5
+    elif avg_mid_prob <= 40: score -= 5
+
+    score = int(np.clip(round(score), 0, 100))
+
+    if score >= 75:
+        status, color = "STARKE AKKUMULATIONSZONE", "#22c55e"
+        advice = "Historisch attraktive Bewertungszone. Laufenden Sparplan (DCA) beibehalten und Zusatzkapital in 3–4 Tranchen staffeln. Bestände auf BitBox02 sichern (> 1 Jahr Haltefrist nach § 23 EStG)."
+    elif score >= 55:
+        status, color = "ATTRAKTIVE KAUFZONE (DCA)", "#84cc16"
+        advice = "Solides Chancen-Risiko-Verhältnis. Regulären Sparplan (70 % BTC / 30 % ETH) konsequent fortführen."
+    elif score >= 40:
+        status, color = "NEUTRAL / ABWARTEN", "#eab308"
+        advice = "Ausgeglichene Marktphase. Sparplan weiterlaufen lassen, keine impulsiven Einmalkäufe."
+    else:
+        status, color = "ÜBERHITZT / VORSICHT", "#ef4444"
+        advice = "Kurs weit über den Durchschnitten. Keine FOMO-Käufe; Cash-Reserve für Korrekturen halten."
+
+    return score, status, color, advice
+
+
+def calculate_eth_score(feat_latest: pd.Series, eth_preds: list, fng: dict):
+    score = 50.0
+    mayer = float(feat_latest.get("ETH_MAYER", 1.0))
+    if mayer <= 0.75: score += 20
+    elif mayer <= 0.90: score += 12
+    elif mayer >= 1.40: score -= 18
+    rsi = float(feat_latest.get("ETH_RSI_14", 50.0))
+    if rsi < 30: score += 14
+    elif rsi < 40: score += 7
+    elif rsi > 70: score -= 14
+    fng_val = fng.get("value")
+    if fng_val is not None:
+        if fng_val <= 25: score += 8
+        elif fng_val >= 75: score -= 8
+    if eth_preds:
+        avg_p = np.mean([p["prob_up"] for p in eth_preds])
+        if avg_p >= 60: score += 6
+        elif avg_p <= 40: score -= 6
+    score = int(np.clip(round(score), 0, 100))
+    if score >= 70: return score, "GÜNSTIGE ETH-KAUFZONE", "#22c55e"
+    if score >= 50: return score, "SOLIDES ETH-DCA", "#84cc16"
+    if score >= 38: return score, "NEUTRAL", "#eab308"
+    return score, "ÜBERHITZT", "#ef4444"
+
+
+def evaluate_signals(latest: pd.Series, f_latest: pd.Series, fng: dict, onchain: dict, deriv: dict, dom: dict, hash_rib: dict) -> dict:
+    sigs, good_list, bad_list = {}, [], []
 
     def add(key, status, badge, text):
-        # status: 'good' | 'warn' | 'bad'
         colors = {"good": "#22c55e", "warn": "#eab308", "bad": "#ef4444"}
         sigs[key] = {"status": status, "color": colors[status], "badge": badge, "text": text}
-        if status == "good":
-            good_list.append(f"<strong>{badge}:</strong> {text}")
-        elif status == "bad":
-            bad_list.append(f"<strong>{badge}:</strong> {text}")
+        if status == "good": good_list.append(f"<strong>{badge}:</strong> {text}")
+        elif status == "bad": bad_list.append(f"<strong>{badge}:</strong> {text}")
 
-    # 1. BTC & RSI
     rsi = float(f_latest["RSI_14"])
-    if rsi < 35:
-        add("btc", "good", "GUT FÜR NACHKAUF", f"RSI ({rsi:.1f}) stark überverkauft – historisch gute DCA-Zone.")
-    elif rsi > 70:
-        add("btc", "bad", "ÜBERHITZT", f"RSI ({rsi:.1f}) sehr hoch – Rücksetzer wahrscheinlich, kein FOMO.")
-    else:
-        add("btc", "warn", "NEUTRAL", f"RSI ({rsi:.1f}) im normalen Bereich – Sparplan normal weiterlaufen lassen.")
+    if rsi < 35: add("btc", "good", "GUT FÜR NACHKAUF", f"BTC RSI ({fmt_de(rsi, 1)}) stark überverkauft – gute DCA-Zone.")
+    elif rsi > 70: add("btc", "bad", "ÜBERHITZT", f"BTC RSI ({fmt_de(rsi, 1)}) sehr hoch – Rücksetzer wahrscheinlich.")
+    else: add("btc", "warn", "NEUTRAL", f"BTC RSI ({fmt_de(rsi, 1)}) im normalen Bereich.")
 
-    # 2. Mayer Multiple & 200W-Linie
     mayer = float(f_latest["MAYER_MULTIPLE"])
-    if mayer <= 0.90:
-        add("mayer", "good", "SEHR GÜNSTIG", f"Mayer Multiple ({mayer:.2f}x) deutlich unter 200T-Linie – Top-Akkumulationszone.")
-    elif mayer >= 1.35:
-        add("mayer", "bad", "TEUER / VORSICHT", f"Mayer Multiple ({mayer:.2f}x) stark über 200T-Linie – erhöhtes Korrekturrisiko.")
-    else:
-        add("mayer", "warn", "FAIR BEWERTET", f"Mayer Multiple ({mayer:.2f}x) im fairen Bereich um die 200T-Linie.")
+    if mayer <= 0.90: add("mayer", "good", "SEHR GÜNSTIG", f"Mayer Multiple ({fmt_de(mayer, 2)}x) deutlich unter 200T-Linie.")
+    elif mayer >= 1.35: add("mayer", "bad", "TEUER / VORSICHT", f"Mayer Multiple ({fmt_de(mayer, 2)}x) stark über 200T-Linie.")
+    else: add("mayer", "warn", "FAIR BEWERTET", f"Mayer Multiple ({fmt_de(mayer, 2)}x) im fairen Bereich.")
 
-    # 3. Fed M2 & Zinsen
-    m2_yoy = float(f_latest.get("M2_YOY", 0.0))
-    dff = float(latest.get("FRED_DFF", np.nan))
-    if m2_yoy > 1.5:
-        add("fed", "good", "LIQUIDITÄTS-RÜCKENWIND", f"US-Geldmenge M2 wächst ({m2_yoy:+.1f} % YoY) – historisch positiv für BTC.")
-    elif m2_yoy < -0.5 or (pd.notna(dff) and dff >= 5.0):
-        add("fed", "bad", "ZINS-GEGENWIND", f"Straffe Geldpolitik (M2 {m2_yoy:+.1f} %, Zins {dff:.2f} %) bremst Risiko-Assets.")
-    else:
-        add("fed", "warn", "ABWARTEND", f"Geldmenge M2 ({m2_yoy:+.1f} %) stabil, aber noch kein starker Schub.")
+    nl_30 = float(f_latest.get("NET_LIQ_CHG_30D", 0.0))
+    real10 = float(latest.get("FRED_REAL10Y", np.nan))
+    if nl_30 > 1.0: add("fed", "good", "LIQUIDITÄTS-SCHUB", f"Fed Net Liquidity steigt ({fmt_de_signed(nl_30, 1, ' %')} / 30T).")
+    elif nl_30 < -1.5 or (pd.notna(real10) and real10 > 2.3): add("fed", "bad", "LIQUIDITÄTS-BREMSE", f"Net Liquidity ({fmt_de_signed(nl_30, 1, ' %')}) bzw. Realzins ({fmt_de(real10, 2, ' %')}) bremsen.")
+    else: add("fed", "warn", "ABWARTEND", f"Fed Net Liquidity ({fmt_de_signed(nl_30, 1, ' %')} / 30T) stabil.")
 
-    # 4. US Kreditstress (High-Yield)
     hy = float(latest.get("FRED_HY", np.nan))
-    if pd.notna(hy):
-        if hy < 4.2:
-            add("hy", "good", "ENTSPANNT", f"High-Yield-Spread ({hy:.2f} %) niedrig – kein akuter Stress im Kreditsystem.")
-        elif hy >= 5.0:
-            add("hy", "bad", "KREDITSTRESS", f"High-Yield-Spread ({hy:.2f} %) erhöht – Risiko für plötzliche Abverkäufe.")
-        else:
-            add("hy", "warn", "BEOBACHTEN", f"High-Yield-Spread ({hy:.2f} %) leicht angezogen, noch kein Krisenmodus.")
+    vix = float(latest.get("VIX", np.nan))
+    if pd.notna(hy) and hy < 4.2 and (pd.isna(vix) or vix < 20):
+        add("hy", "good", "ENTSPANNT", f"Kreditstress ({fmt_de(hy, 2, ' %')}) & VIX ({fmt_de(vix, 1)}) niedrig.")
+    elif (pd.notna(hy) and hy >= 5.0) or (pd.notna(vix) and vix >= 28):
+        add("hy", "bad", "MARKT-STRESS", f"High-Yield ({fmt_de(hy, 2, ' %')}) oder VIX ({fmt_de(vix, 1)}) erhöht.")
     else:
-        add("hy", "warn", "KEINE DATEN", "High-Yield-Spread aktuell nicht abrufbar.")
+        add("hy", "warn", "BEOBACHTEN", f"High-Yield ({fmt_de(hy, 2, ' %')}) & VIX ({fmt_de(vix, 1)}) leicht erhöht.")
 
-    # 5. Derivate Funding Rate
-    fr = funding.get("rate_8h")
+    fr = deriv.get("btc_fr")
     if fr is not None:
-        if fr <= 0.005:
-            add("funding", "good", "BEREINIGT / GUT", f"Funding Rate ({fr:+.4f} %) niedrig/negativ – kaum überhitzter Long-Hebel.")
-        elif fr >= 0.035:
-            add("funding", "bad", "ÜBERHEBELT", f"Funding Rate ({fr:+.4f} %) sehr hoch – Gefahr von Long-Liquidationen.")
-        else:
-            add("funding", "warn", "NORMAL", f"Funding Rate ({fr:+.4f} %) ausgeglichen – gesunder Terminmarkt.")
+        if fr <= 0.005: add("funding", "good", "BEREINIGT / GUT", f"Funding ({fmt_de_signed(fr, 4, ' %')}) niedrig/negativ – kaum Long-Hebel.")
+        elif fr >= 0.035: add("funding", "bad", "ÜBERHEBELT", f"Funding ({fmt_de_signed(fr, 4, ' %')}) sehr hoch – Liquidationsgefahr.")
+        else: add("funding", "warn", "NORMAL", f"Funding ({fmt_de_signed(fr, 4, ' %')}) ausgeglichen.")
     else:
-        add("funding", "warn", "KEINE DATEN", "Funding Rate aktuell nicht abrufbar.")
+        add("funding", "warn", "KEINE DATEN", "Derivate-Daten aktuell nicht abrufbar.")
 
-    # 6. BTC-Dominanz
-    bdom = dom.get("btc_dom")
-    if bdom is not None:
-        if bdom >= 54.0:
-            add("dom", "good", "BTC STARK", f"Hohe BTC-Dominanz ({bdom:.1f} %) – Kapital sucht Sicherheit im Kern-Asset (gut für 70% BTC).")
-        elif bdom <= 45.0:
-            add("dom", "warn", "ALTCOIN-PHASE", f"Niedrigere BTC-Dominanz ({bdom:.1f} %) – Kapital rotiert stärker in ETH & Altcoins.")
-        else:
-            add("dom", "warn", "AUSGEGLICHEN", f"BTC-Dominanz ({bdom:.1f} %) im gesunden Gleichgewicht.")
-    else:
-        add("dom", "warn", "KEINE DATEN", "Markt-Dominanz aktuell nicht abrufbar.")
+    hr_sig = hash_rib.get("signal", "warn")
+    if hr_sig == "good": add("hash", "good", "MINER STARK", f"Hash Ribbons: {hash_rib['status']}.")
+    elif hr_sig == "bad": add("hash", "bad", "MINER-STRESS", f"Hash Ribbons: {hash_rib['status']}.")
+    else: add("hash", "warn", "NEUTRAL", "Hash-Ribbons-Daten aktuell nicht verfügbar.")
 
-    # 7. On-Chain Mempool (BitBox02 Auszahlung)
     fee = onchain.get("fee_fast")
     if fee is not None:
-        if fee <= 12:
-            add("onchain", "good", "GÜNSTIGE GEBÜHR", f"Nur {fee} sat/vB – ideal für günstige Auszahlungen auf die BitBox02.")
-        elif fee >= 35:
-            add("onchain", "bad", "HOHE GEBÜHR", f"{fee} sat/vB – mit kleinen Auszahlungen auf BitBox02 besser kurz warten.")
-        else:
-            add("onchain", "warn", "MODERAT", f"{fee} sat/vB – normale Netzwerk-Auslastung.")
+        if fee <= 12: add("onchain", "good", "GÜNSTIGE GEBÜHR", f"Nur {fee} sat/vB – ideal für BitBox02-Auszahlung.")
+        elif fee >= 35: add("onchain", "bad", "HOHE GEBÜHR", f"{fee} sat/vB – mit kleinen Transfers besser warten.")
+        else: add("onchain", "warn", "MODERAT", f"{fee} sat/vB – normale Auslastung.")
     else:
         add("onchain", "warn", "KEINE DATEN", "Mempool-Daten aktuell nicht abrufbar.")
 
-    # 8. Fear & Greed + Stablecoins
-    fng_v = fng.get("value")
-    st_30 = float(f_latest.get("STABLE_CHG_30D", 0.0))
-    if (fng_v is not None and fng_v <= 30) or st_30 >= 1.5:
-        add("fng", "good", "GUT FÜR DCA", f"Panik/Angst (F&G: {fng_v}) bzw. Stablecoin-Zufluss ({st_30:+.1f} %) – gutes Chancen-Risiko.")
-    elif (fng_v is not None and fng_v >= 72) or st_30 <= -1.5:
-        add("fng", "bad", "GEGENWIND / GIER", f"Hohe Gier (F&G: {fng_v}) oder Stablecoin-Abfluss ({st_30:+.1f} %) – Vorsicht bei Einmalkäufen.")
-    else:
-        add("fng", "warn", "NEUTRAL", f"Stimmung (F&G: {fng_v}) und Stablecoins ({st_30:+.1f} %) ausgeglichen.")
+    bb = float(f_latest.get("BB_WIDTH", 20.0))
+    if bb < 12.0: add("bb", "warn", "SQUEEZE-ALARM", f"Bollinger-Breite eng ({fmt_de(bb, 1, ' %')}) – großer Ausbruch naht.")
+    elif bb > 35.0: add("bb", "warn", "HOHE VOLA", f"Bollinger-Breite weit ({fmt_de(bb, 1, ' %')}) – starke Schwankungen.")
+    else: add("bb", "good", "NORMALE VOLA", f"Bollinger-Breite ({fmt_de(bb, 1, ' %')}) im gesunden Bereich.")
 
     return {"cards": sigs, "good": good_list, "bad": bad_list}
 
@@ -508,19 +841,18 @@ def calc_monthly_seasonality(df: pd.DataFrame) -> list:
     out = []
     for m in range(1, 13):
         vals = monthly[monthly.index.month == m].dropna()
-        avg = round(float(vals.mean()), 1) if len(vals) > 0 else 0.0
-        out.append({"month": names[m - 1], "avg": avg, "is_current": (m == cur_month)})
+        out.append({"month": names[m - 1], "avg": round(float(vals.mean()), 1) if len(vals) > 0 else 0.0, "is_current": (m == cur_month)})
     return out
 
 
 def calc_correlations_90d(df: pd.DataFrame) -> list:
     pairs = [
         ("Ethereum (ETH)", "ETH_EUR"),
+        ("Strategy (MSTR)", "MSTR"),
+        ("BlackRock ETF (IBIT)", "IBIT"),
         ("S&P 500 (US-Aktien)", "SP500"),
         ("Gold (COMEX)", "GOLD"),
         ("US-Dollar (DXY)", "DXY"),
-        ("US-10J-Zinsen", "US10Y"),
-        ("BlackRock ETF (IBIT)", "IBIT"),
     ]
     sub = df.tail(95).pct_change().dropna(how="all")
     btc_r = sub["BTC_EUR"]
@@ -531,227 +863,6 @@ def calc_correlations_90d(df: pd.DataFrame) -> list:
             if pd.notna(corr):
                 res.append({"label": label, "corr": round(float(corr), 2)})
     return res
-
-
-def _ridge_fit_predict(X_tr: np.ndarray, y_tr: np.ndarray, X_te: np.ndarray, alpha: float = 25.0):
-    mean = X_tr.mean(axis=0)
-    std = X_tr.std(axis=0)
-    std[std == 0] = 1.0
-    X_tr_s = (X_tr - mean) / std
-    X_te_s = (X_te - mean) / std
-    A = X_tr_s.T @ X_tr_s + alpha * np.eye(X_tr_s.shape[1])
-    w = np.linalg.solve(A, X_tr_s.T @ (y_tr - y_tr.mean()))
-    preds = y_tr.mean() + X_te_s @ w
-    return preds, np.abs(w)
-
-
-def train_and_predict(df: pd.DataFrame, feat: pd.DataFrame):
-    df_train = df.tail(1095)
-    feat_train = feat.tail(1095)
-
-    feature_cols = list(FEATURE_LABELS.keys())
-    clean_X = feat_train[feature_cols].replace([np.inf, -np.inf], np.nan).ffill().bfill()
-    latest_X = clean_X.iloc[[-1]]
-    current_btc_eur = float(df_train["BTC_EUR"].iloc[-1])
-
-    predictions = []
-    top_drivers = []
-    if HAS_SKLEARN:
-        print("Trainiere Doppel-KI Ensemble (RandomForest + GradientBoosting) inkl. Backtest...")
-    else:
-        print("Trainiere leichtgewichtiges NumPy-Regressionsmodell (scikit-learn nicht installiert)...")
-
-    for label, days, risk_note in HORIZONS:
-        target = (df_train["BTC_EUR"].shift(-days) / df_train["BTC_EUR"] - 1.0) * 100.0
-        train_df = clean_X.copy()
-        train_df["TARGET"] = target
-        train_df = train_df.dropna()
-
-        if len(train_df) < 120:
-            pred_pct, p25, p75, prob_up, bt_acc = 0.0, 0.0, 0.0, 50.0, None
-        elif HAS_SKLEARN:
-            split_idx = max(60, len(train_df) - 120)
-            bt_train, bt_test = train_df.iloc[:split_idx], train_df.iloc[split_idx:]
-            bt_rf = RandomForestRegressor(n_estimators=100, max_depth=6, min_samples_leaf=5, random_state=42, n_jobs=-1)
-            bt_gb = GradientBoostingRegressor(n_estimators=80, max_depth=3, learning_rate=0.05, random_state=42)
-            bt_rf.fit(bt_train[feature_cols], bt_train["TARGET"])
-            bt_gb.fit(bt_train[feature_cols], bt_train["TARGET"])
-            bt_preds = 0.5 * bt_rf.predict(bt_test[feature_cols]) + 0.5 * bt_gb.predict(bt_test[feature_cols])
-            bt_acc = round(float(np.mean((bt_preds > 0) == (bt_test["TARGET"].values > 0)) * 100.0), 0)
-
-            rf = RandomForestRegressor(n_estimators=150, max_depth=6, min_samples_leaf=5, random_state=42, n_jobs=-1)
-            gb = GradientBoostingRegressor(n_estimators=100, max_depth=3, learning_rate=0.05, random_state=42)
-            rf.fit(train_df[feature_cols], train_df["TARGET"])
-            gb.fit(train_df[feature_cols], train_df["TARGET"])
-
-            tree_preds = np.array([tree.predict(latest_X.values)[0] for tree in rf.estimators_])
-            gb_pred = float(gb.predict(latest_X)[0])
-
-            pred_pct = 0.55 * float(np.mean(tree_preds)) + 0.45 * gb_pred
-            p25 = float(np.percentile(tree_preds, 25))
-            p75 = float(np.percentile(tree_preds, 75))
-            prob_up = float(np.mean(tree_preds > 0) * 100.0)
-
-            if days == 28:
-                comb_imp = 0.5 * rf.feature_importances_ + 0.5 * gb.feature_importances_
-                imps = sorted(zip(feature_cols, comb_imp), key=lambda x: x[1], reverse=True)[:6]
-                top_drivers = [{"label": FEATURE_LABELS[k], "pct": round(float(v) * 100.0, 1)} for k, v in imps]
-        else:
-            split_idx = max(60, len(train_df) - 120)
-            bt_train, bt_test = train_df.iloc[:split_idx], train_df.iloc[split_idx:]
-            bt_preds, _ = _ridge_fit_predict(bt_train[feature_cols].values, bt_train["TARGET"].values, bt_test[feature_cols].values)
-            bt_acc = round(float(np.mean((bt_preds > 0) == (bt_test["TARGET"].values > 0)) * 100.0), 0)
-
-            full_pred, weights = _ridge_fit_predict(train_df[feature_cols].values, train_df["TARGET"].values, latest_X[feature_cols].values)
-            pred_pct = float(np.clip(full_pred[0], -50.0, 80.0))
-            resid_std = float(np.std(bt_test["TARGET"].values - bt_preds))
-            p25 = pred_pct - 0.67 * resid_std
-            p75 = pred_pct + 0.67 * resid_std
-            prob_up = float(np.clip(50.0 + (pred_pct / max(resid_std, 1.0)) * 25.0, 5.0, 95.0))
-
-            if days == 28:
-                w_norm = weights / max(weights.sum(), 1e-9)
-                imps = sorted(zip(feature_cols, w_norm), key=lambda x: x[1], reverse=True)[:6]
-                top_drivers = [{"label": FEATURE_LABELS[k], "pct": round(float(v) * 100.0, 1)} for k, v in imps]
-
-        predictions.append({
-            "label": label,
-            "days": days,
-            "pred_pct": round(pred_pct, 2),
-            "pred_price_eur": round(current_btc_eur * (1.0 + pred_pct / 100.0), 0),
-            "low_eur": round(current_btc_eur * (1.0 + p25 / 100.0), 0),
-            "high_eur": round(current_btc_eur * (1.0 + p75 / 100.0), 0),
-            "prob_up": round(prob_up, 1),
-            "bt_acc": bt_acc,
-            "risk_note": risk_note,
-        })
-
-    return predictions, top_drivers
-
-
-def calculate_buy_score(feat_latest: pd.Series, predictions: list, fng: dict, funding: dict):
-    score = 50.0
-    mayer = float(feat_latest["MAYER_MULTIPLE"])
-    if mayer <= 0.75: score += 20
-    elif mayer <= 0.90: score += 12
-    elif mayer <= 1.05: score += 4
-    elif mayer >= 1.50: score -= 20
-    elif mayer >= 1.25: score -= 12
-
-    dist_50w = float(feat_latest["DIST_50WMA"])
-    if dist_50w <= -15: score += 10
-    elif dist_50w <= 0: score += 5
-    elif dist_50w >= 35: score -= 10
-
-    if pd.notna(feat_latest.get("DIST_200WMA")) and float(feat_latest["DIST_200WMA"]) <= 10.0:
-        score += 8
-
-    rsi = float(feat_latest["RSI_14"])
-    if rsi < 25: score += 12
-    elif rsi < 35: score += 8
-    elif rsi > 75: score -= 15
-    elif rsi > 65: score -= 7
-
-    fng_val = fng.get("value")
-    if fng_val is not None:
-        if fng_val <= 20: score += 10
-        elif fng_val <= 35: score += 5
-        elif fng_val >= 80: score -= 10
-        elif fng_val >= 65: score -= 5
-
-    fr = funding.get("rate_8h")
-    if fr is not None:
-        if fr < 0.0: score += 5
-        elif fr > 0.04: score -= 6
-
-    if float(feat_latest["STABLE_CHG_30D"]) > 2.0: score += 4
-    elif float(feat_latest["STABLE_CHG_30D"]) < -2.0: score -= 4
-
-    if float(feat_latest["M2_YOY"]) > 2.0: score += 4
-    elif float(feat_latest["M2_YOY"]) < -1.0: score -= 4
-
-    mid_probs = [p["prob_up"] for p in predictions if p["days"] >= 28]
-    avg_mid_prob = np.mean(mid_probs) if mid_probs else 50.0
-    if avg_mid_prob >= 60: score += 5
-    elif avg_mid_prob <= 40: score -= 5
-
-    score = int(np.clip(round(score), 0, 100))
-
-    if score >= 75:
-        status, color = "STARKE AKKUMULATIONSZONE", "#22c55e"
-        advice = (
-            "Historisch attraktive Bewertungszone (niedriges Mayer Multiple & hohe Marktpanik). "
-            "Laufenden Sparplan (DCA) beibehalten und Zusatzkapital in 3–4 Tranchen staffeln. "
-            "Langfristige Bestände in Self-Custody (BitBox02) sichern (> 1 Jahr Haltefrist nach § 23 EStG beachten)."
-        )
-    elif score >= 55:
-        status, color = "ATTRAKTIVE KAUFZONE (DCA)", "#84cc16"
-        advice = "Solides Chancen-Risiko-Verhältnis. Regulären Sparplan (DCA) konsequent fortführen."
-    elif score >= 40:
-        status, color = "NEUTRAL / ABWARTEN", "#eab308"
-        advice = "Ausgeglichene Marktphase. Sparplan weiterlaufen lassen, keine impulsiven Einmalkäufe."
-    else:
-        status, color = "ÜBERHITZT / VORSICHT", "#ef4444"
-        advice = "Kurs weit über den gleitenden Durchschnitten. Keine FOMO-Käufe; Cash-Reserve für Korrekturen halten."
-
-    return score, status, color, advice
-
-
-def generate_ai_briefing(df, feat, predictions, score_info, fng, onchain, funding, dom) -> str:
-    latest = df.iloc[-1]
-    f = feat.iloc[-1]
-    score, _, color, _ = score_info
-
-    btc_eur = float(latest["BTC_EUR"])
-    mayer = float(f["MAYER_MULTIPLE"])
-    dist_200 = float(f["DIST_200DMA"])
-    rsi = float(f["RSI_14"])
-    dd = float(f["DRAWDOWN_365"])
-    dff = float(latest.get("FRED_DFF", np.nan))
-    hy = float(latest.get("FRED_HY", np.nan))
-    t10y2y = float(latest.get("FRED_T10Y2Y", np.nan))
-    m2_yoy = float(f.get("M2_YOY", 0.0))
-    stable_30d = float(f.get("STABLE_CHG_30D", 0.0))
-    fng_str = f"{fng['value']}/100 ({fng['label']})" if fng.get("value") is not None else "n/a"
-    dff_str = f"{dff:.2f} %" if pd.notna(dff) else "n/a"
-    hy_str = f"{hy:.2f} %" if pd.notna(hy) else "n/a"
-    hy_note = "erhöhter Kreditstress" if pd.notna(hy) and hy >= 5.0 else "ruhige Kreditmärkte"
-    t_str = f"{t10y2y:+.2f} %" if pd.notna(t10y2y) else "n/a"
-
-    if mayer < 0.80 and rsi < 30:
-        regime = "Extreme Panik- & Historische Bodenbildungszone"
-        regime_text = (
-            f"Mit einem <strong>Mayer Multiple von {mayer:.2f}</strong> ({dist_200:.1f} % unter der 200-Tage-Linie), "
-            f"einem 1J-Drawdown von <strong>{dd:.1f} %</strong> und einem RSI von <strong>{rsi:.1f}</strong> "
-            f"(Fear &amp; Greed: <strong>{fng_str}</strong>) befindet sich Bitcoin in einer historisch seltenen Kapitulationszone."
-        )
-    elif mayer > 1.40 and rsi > 68:
-        regime = "Überhitzte Euphorie-Phase"
-        regime_text = f"Das Mayer Multiple liegt bei <strong>{mayer:.2f}</strong> (RSI: {rsi:.1f}). Rückschläge durch Gewinnmitnahmen sind wahrscheinlich."
-    elif mayer >= 1.0:
-        regime = "Intakter Aufwärtstrend"
-        regime_text = f"Bitcoin handelt stabil über der 200-Tage-Linie (Mayer Multiple: <strong>{mayer:.2f}</strong>, RSI: {rsi:.1f})."
-    else:
-        regime = "Korrektur- und Konsolidierungsphase"
-        regime_text = f"Bitcoin notiert bei <strong>{btc_eur:,.0f} €</strong> unterhalb der 200-Tage-Linie (Mayer Multiple: <strong>{mayer:.2f}</strong>, RSI: {rsi:.1f})."
-
-    p7, p4w, p12w = predictions[3], predictions[5], predictions[9]
-    fr_str = f"{funding['rate_8h']:+.4f} %/8h ({funding['annual_pct']:+.1f} % p.a.)" if funding.get("rate_8h") is not None else "n/a"
-    dom_str = f"BTC {dom['btc_dom']:.1f} % / ETH {dom['eth_dom']:.1f} %" if dom.get("btc_dom") else "n/a"
-
-    return f"""
-    <div style="border-left: 4px solid {color}; padding-left: 16px; line-height: 1.6; color: #e2e8f0;">
-        <div style="font-size: 1.05rem; font-weight: 700; color: {color}; margin-bottom: 8px;">Aktuelles Marktregime: {regime}</div>
-        <p style="margin: 0 0 10px 0;">{regime_text}</p>
-        <ul style="margin: 0 0 12px 18px; padding: 0;">
-            <li><strong>Makro &amp; Systemrisiko (FRED):</strong> Fed-Leitzins <strong>{dff_str}</strong> | M2 (YoY): <strong>{m2_yoy:+.2f} %</strong> | Zinskurve (10J-2J): <strong>{t_str}</strong> | High-Yield-Spread: <strong>{hy_str}</strong> ({hy_note}).</li>
-            <li><strong>Derivate &amp; Kapitalfluss:</strong> Perpetual Funding Rate: <strong>{fr_str}</strong> | Markt-Dominanz: <strong>{dom_str}</strong> | Stablecoin-Flow (30T): <strong>{stable_30d:+.2f} %</strong>.</li>
-            <li><strong>KI-Zielkorridor:</strong> 7T <strong>{p7['pred_price_eur']:,.0f} €</strong> ({p7['low_eur']:,.0f}–{p7['high_eur']:,.0f} €) |
-                4W <strong>{p4w['pred_price_eur']:,.0f} €</strong> ({p4w['low_eur']:,.0f}–{p4w['high_eur']:,.0f} €) |
-                12W <strong>{p12w['pred_price_eur']:,.0f} €</strong> ({p12w['low_eur']:,.0f}–{p12w['high_eur']:,.0f} €).</li>
-        </ul>
-    </div>
-    """
 
 
 def evaluate_past_logs(current_btc_eur: float) -> list:
@@ -781,8 +892,7 @@ def evaluate_past_logs(current_btc_eur: float) -> list:
                         valid_rows.append((err_pct, dir_ok))
             if valid_rows:
                 summary.append({
-                    "horizon": label,
-                    "count": len(valid_rows),
+                    "horizon": label, "count": len(valid_rows),
                     "avg_err": round(float(np.mean([x[0] for x in valid_rows])), 1),
                     "dir_rate": round(float(np.mean([100.0 if x[1] else 0.0 for x in valid_rows])), 0),
                 })
@@ -795,9 +905,8 @@ def save_log(now_str: str, df: pd.DataFrame, feat_latest: pd.Series, score: int,
     row = {
         "Datum": now_str,
         "BTC_EUR": round(float(df["BTC_EUR"].iloc[-1]), 2),
-        "BTC_USD": round(float(df["BTC_USD"].iloc[-1]), 2) if "BTC_USD" in df else "",
+        "ETH_EUR": round(float(df["ETH_EUR"].iloc[-1]), 2) if "ETH_EUR" in df else "",
         "SMA_200_EUR": round(float(feat_latest["SMA_200"]), 2),
-        "WMA_50_EUR": round(float(feat_latest["WMA_50"]), 2),
         "RSI_14": round(float(feat_latest["RSI_14"]), 1),
         "Kauf_Score": score,
         "Prog_7T_EUR": predictions[3]["pred_price_eur"],
@@ -809,141 +918,151 @@ def save_log(now_str: str, df: pd.DataFrame, feat_latest: pd.Series, score: int,
 
 def _sig_badge(sig: dict) -> str:
     return (
-        f"<div style='margin-top:8px; padding-top:8px; border-top:1px solid #334155;'>"
-        f"<span style='display:inline-block; font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:4px; "
-        f"background:{sig['color']}22; color:{sig['color']}; border:1px solid {sig['color']}55;'>{sig['badge']}</span>"
-        f"<div style='font-size:0.75rem; color:#cbd5e1; margin-top:4px; line-height:1.35;'>{sig['text']}</div>"
+        f"<div style='margin-top:10px; padding-top:10px; border-top:1px solid rgba(148,163,184,0.16);'>"
+        f"<span style='display:inline-block; font-size:0.68rem; font-weight:800; letter-spacing:0.04em; padding:3px 8px; border-radius:6px; "
+        f"background:{sig['color']}20; color:{sig['color']}; border:1px solid {sig['color']}55;'>{sig['badge']}</span>"
+        f"<div style='font-size:0.78rem; color:#cbd5e1; margin-top:5px; line-height:1.4;'>{sig['text']}</div>"
         f"</div>"
     )
 
 
-def generate_html(df, feat, predictions, top_drivers, corrs, score_info, audit_summary, fng, news, halving, onchain, funding, dom, seasonality, eval_res):
+def _extremes_table_html(rows: list) -> str:
+    return "".join(
+        f"<tr>"
+        f"<td><strong>{r['label']}</strong></td>"
+        f"<td class='num' style='color:#f87171;'>{fmt_de(r['low'], 0, ' €')}<br><span style='font-size:0.72rem; color:#94a3b8;'>({fmt_de_signed(r['dist_lo'], 1, '%')})</span></td>"
+        f"<td class='num' style='color:#4ade80;'>{fmt_de(r['high'], 0, ' €')}<br><span style='font-size:0.72rem; color:#94a3b8;'>({fmt_de_signed(r['dist_hi'], 1, '%')})</span></td>"
+        f"<td style='min-width:84px;'>"
+        f"<div style='background:#0b1220; height:8px; border-radius:99px; overflow:hidden;'>"
+        f"<div style='background:linear-gradient(90deg,#f59e0b,#fbbf24); height:100%; width:{r['pos_pct']}%; border-radius:99px;'></div></div>"
+        f"<div style='font-size:0.72rem; color:#cbd5e1; margin-top:3px;'>{int(r['pos_pct'])} % Spanne</div>"
+        f"</td></tr>"
+        for r in rows
+    )
+
+
+def _news_list_html(items: list, empty_msg: str) -> str:
+    if not items:
+        return f"<li style='color:#94a3b8;'>{empty_msg}</li>"
+    return "".join(
+        f"<li style='margin-bottom:10px; line-height:1.45; display:flex; align-items:flex-start; gap:8px;'>"
+        f"<span style='flex-shrink:0; min-width:58px; text-align:center; font-size:0.7rem; font-weight:700; padding:3px 6px; border-radius:5px; background:{n['color']}20; color:{n['color']}; border:1px solid {n['color']}44;'>{n['mood']}</span>"
+        f"<span><a href='{n['link']}' target='_blank' rel='noopener' style='color:#f1f5f9; text-decoration:none;'>{n['title']}</a> "
+        f"<span style='color:#64748b; font-size:0.76rem;'>({n['source']})</span></span>"
+        f"</li>"
+        for n in items
+    )
+
+
+def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info, eth_score_info, audit_summary, fng, de_news, intl_news, halving, onchain, deriv, dom, hash_rib, seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M Uhr")
     score, status, color, advice = score_info
+    eth_score, eth_status, eth_color = eth_score_info
     latest = df.iloc[-1]
     f_latest = feat.iloc[-1]
     sc = eval_res["cards"]
 
     chart_df = pd.DataFrame({
-        "btc": df["BTC_EUR"],
-        "sma200": feat["SMA_200"],
-        "wma50": feat["WMA_50"],
-        "wma200": feat["WMA_200"],
+        "btc": df["BTC_EUR"], "sma200": feat["SMA_200"], "wma50": feat["WMA_50"], "wma200": feat["WMA_200"],
+        "eth": df["ETH_EUR"] if "ETH_EUR" in df else np.nan,
+        "eth_sma200": feat["ETH_SMA_200"], "eth_wma50": feat["ETH_WMA_50"], "eth_wma200": feat["ETH_WMA_200"],
     }).tail(1460)
+
+    def _to_js_list(s):
+        return [None if pd.isna(v) else round(float(v), 0) for v in s]
+
     full_labels = [d.strftime("%d.%m.%y") for d in chart_df.index]
-    full_btc = [None if pd.isna(v) else round(float(v), 0) for v in chart_df["btc"]]
-    full_sma200 = [None if pd.isna(v) else round(float(v), 0) for v in chart_df["sma200"]]
-    full_wma50 = [None if pd.isna(v) else round(float(v), 0) for v in chart_df["wma50"]]
-    full_wma200 = [None if pd.isna(v) else round(float(v), 0) for v in chart_df["wma200"]]
+    chart_payload = {
+        "labels": full_labels,
+        "btc": {"price": _to_js_list(chart_df["btc"]), "sma200": _to_js_list(chart_df["sma200"]), "wma50": _to_js_list(chart_df["wma50"]), "wma200": _to_js_list(chart_df["wma200"]), "name": "BTC (EUR)", "color": "#f59e0b", "step": 5000},
+        "eth": {"price": _to_js_list(chart_df["eth"]), "sma200": _to_js_list(chart_df["eth_sma200"]), "wma50": _to_js_list(chart_df["eth_wma50"]), "wma200": _to_js_list(chart_df["eth_wma200"]), "name": "ETH (EUR)", "color": "#38bdf8", "step": 250},
+    }
 
     good_html = "".join(f"<li style='margin-bottom:6px;'>{g}</li>" for g in eval_res["good"]) or "<li style='color:#94a3b8;'>Aktuell keine stark positiven Einzelsignale.</li>"
     bad_html = "".join(f"<li style='margin-bottom:6px;'>{b}</li>" for b in eval_res["bad"]) or "<li style='color:#94a3b8;'>Aktuell keine akuten Warnsignale / Gegenwinde.</li>"
 
     actor_cards_data = [
+        ("Krypto-Aktien (US Vorlauf)", "Strategy (MSTR), Coinbase, Marathon, CleanSpark", f_latest["IDX_CRYPTO_EQ"]),
         ("Asset Manager & ETFs", "BlackRock, State Street, IBIT, FBTC", f_latest["IDX_ASSET_MGR"]),
         ("Großinvestoren, PE & VC", "Buffett, Blackstone, KKR, Apollo, Carlyle, SoftBank", f_latest["IDX_PE_VC"]),
         ("Globale & Euro-Banken", "JPM, GS, MS, BofA, Citi, UBS, BNY, DB, Commerzbank", f_latest["IDX_BANKS"]),
         ("Wirtschaftsräume", "USA (S&P), EU (DAX), UK (FTSE), China (HSI), Indien", f_latest["IDX_REGIONS"]),
-        ("Edelmetalle & Staatsfonds", "Gold, Silber (LBMA/COMEX) & Öl (NBIM, ADIA, PIF)", f_latest["IDX_METALS"]),
+        ("Edelmetalle & Rohstoffe", "Gold, Silber (LBMA/COMEX) & Öl", f_latest["IDX_METALS"]),
         ("Infrastruktur & Ratings", "CME/COMEX, MSCI, S&P Global, Moody's", f_latest["IDX_INFRA"]),
     ]
-
     actor_rows_html = "".join(
-        f"""<tr>
-            <td><strong>{t}</strong><br><span style="color:#94a3b8; font-size:0.78rem;">{d}</span></td>
-            <td style="color:{'#22c55e' if v >= 0 else '#ef4444'}; font-weight:bold;">{v:+.2f} %<br>
-                <span style="font-size:0.72rem; font-weight:600;">{'Rückenwind' if v >= 1.5 else ('Gegenwind' if v <= -1.5 else 'Neutral')}</span>
-            </td>
-        </tr>"""
+        f"<tr><td><strong>{t}</strong><br><span style='color:#94a3b8; font-size:0.75rem;'>{d}</span></td>"
+        f"<td class='num' style='color:{'#22c55e' if v >= 0 else '#ef4444'}; font-weight:700;'>{fmt_de_signed(v, 2, ' %')}<br>"
+        f"<span style='font-size:0.7rem; font-weight:600; opacity:0.9;'>{'Rückenwind' if v >= 1.5 else ('Gegenwind' if v <= -1.5 else 'Neutral')}</span></td></tr>"
         for t, d, v in actor_cards_data
     )
 
-    single_rows = []
-    for key in TICKERS.keys():
-        if key in df.columns and df[key].notna().sum() > 32:
-            cur_v = float(df[key].iloc[-1])
-            ret_30 = float(df[key].pct_change(30).iloc[-1] * 100.0)
-            c = "#22c55e" if ret_30 >= 0 else "#ef4444"
-            single_rows.append(f"<tr><td><strong>{key}</strong></td><td>{cur_v:,.2f}</td><td style='color:{c}; font-weight:bold;'>{ret_30:+.2f} %</td></tr>")
-    single_table_html = "".join(single_rows)
-
-    pred_rows_html = "".join(
-        f"""<tr>
-            <td><strong>{p['label']}</strong></td>
-            <td><strong>{p['pred_price_eur']:,.0f} €</strong><br><span style="color:#94a3b8; font-size:0.76rem;">Korridor: {p['low_eur']:,.0f} – {p['high_eur']:,.0f} €</span></td>
-            <td style="color:{'#22c55e' if p['pred_pct'] >= 0 else '#ef4444'}; font-weight:bold;">{p['pred_pct']:+.2f} %</td>
-            <td>{p['prob_up']:.1f} %</td>
-            <td>{f"{p['bt_acc']:.0f} %" if p['bt_acc'] is not None else "n/a"}</td>
-        </tr>"""
-        for p in predictions
-    )
+    def _pred_rows(preds):
+        rows_out = []
+        for p in preds:
+            bt_str = f"{int(p['bt_acc'])} %" if p['bt_acc'] is not None else "n/a"
+            p_col = "#22c55e" if p["pred_pct"] >= 0 else "#ef4444"
+            rows_out.append(
+                f"<tr><td><strong>{p['label']}</strong></td>"
+                f"<td class='num'><strong>{fmt_de(p['pred_price_eur'], 0, ' €')}</strong><br>"
+                f"<span style='color:#94a3b8; font-size:0.73rem;'>{fmt_de(p['low_eur'], 0)} – {fmt_de(p['high_eur'], 0, ' €')}</span></td>"
+                f"<td class='num' style='color:{p_col}; font-weight:700;'>{fmt_de_signed(p['pred_pct'], 2, ' %')}</td>"
+                f"<td class='num'>{fmt_de(p['prob_up'], 1, ' %')}</td>"
+                f"<td class='num'>{bt_str}</td></tr>"
+            )
+        return "".join(rows_out)
 
     corr_rows_html = "".join(
-        f"""<tr>
-            <td>{c['label']}</td>
-            <td style="font-weight:bold; color:{'#22c55e' if c['corr'] > 0.3 else ('#ef4444' if c['corr'] < -0.3 else '#eab308')};">{c['corr']:+.2f}</td>
-            <td style="color:#94a3b8; font-size:0.8rem;">{'Gleichlauf' if c['corr'] > 0.3 else ('Gegenlauf' if c['corr'] < -0.3 else 'Entkoppelt')}</td>
-        </tr>"""
+        f"<tr><td>{c['label']}</td>"
+        f"<td class='num' style='font-weight:700; color:{'#22c55e' if c['corr'] > 0.3 else ('#ef4444' if c['corr'] < -0.3 else '#eab308')};'>{fmt_de_signed(c['corr'], 2)}</td>"
+        f"<td style='color:#94a3b8; font-size:0.79rem;'>{'Gleichlauf' if c['corr'] > 0.3 else ('Gegenlauf' if c['corr'] < -0.3 else 'Entkoppelt')}</td></tr>"
         for c in corrs
     )
 
     season_html = "".join(
-        f"""<div style="text-align:center; padding:8px 4px; border-radius:8px; background:{'#14532d' if s['avg'] > 2 else ('#7f1d1d' if s['avg'] < -2 else '#334155')}; border:{'2px solid #f59e0b' if s['is_current'] else '1px solid #475569'};">
-            <div style="font-size:0.75rem; color:#cbd5e1;">{s['month']}</div>
-            <div style="font-size:0.88rem; font-weight:700; color:{'#4ade80' if s['avg'] >= 0 else '#f87171'};">{s['avg']:+.1f}%</div>
-        </div>"""
+        f"<div style='text-align:center; padding:9px 4px; border-radius:10px; background:{'rgba(20,83,45,0.65)' if s['avg'] > 2 else ('rgba(127,29,29,0.65)' if s['avg'] < -2 else 'rgba(51,65,85,0.55)')}; border:{'2px solid #f59e0b' if s['is_current'] else '1px solid rgba(148,163,184,0.2)'};'>"
+        f"<div style='font-size:0.74rem; color:#cbd5e1;'>{s['month']}</div>"
+        f"<div class='num' style='font-size:0.86rem; font-weight:700; margin-top:2px; color:{'#4ade80' if s['avg'] >= 0 else '#f87171'};'>{fmt_de_signed(s['avg'], 1, '%')}</div></div>"
         for s in seasonality
     )
 
-    news_html = (
-        "".join(
-            f"""<li style="margin-bottom:8px;">
-                <span style="display:inline-block; min-width:62px; text-align:center; font-size:0.74rem; font-weight:700; padding:2px 6px; border-radius:4px; background:{n['color']}22; color:{n['color']}; margin-right:8px;">{n['mood']}</span>
-                <a href="{n['link']}" target="_blank" style="color:#e2e8f0; text-decoration:none;">{n['title']}</a>
-                <span style="color:#64748b; font-size:0.78rem;"> ({n['source']})</span>
-            </li>"""
-            for n in news
-        )
-        if news else "<li style='color:#94a3b8;'>Aktuell keine RSS-Nachrichten abrufbar.</li>"
+    zoom_html = "".join(
+        f"<div style='background:rgba(15,23,42,0.75); padding:13px; border-radius:10px; border-left:4px solid {z['color']};'>"
+        f"<div style='font-size:0.77rem; color:#94a3b8;'>{z['label']}</div>"
+        f"<div class='num' style='font-size:1.22rem; font-weight:800; margin:3px 0; color:{'#4ade80' if z['ret'] >= 0 else '#f87171'};'>{fmt_de_signed(z['ret'], 1, ' %')}</div>"
+        f"<div style='font-size:0.72rem; color:#64748b;'>3-Jahres-Performance</div></div>"
+        for z in zoom_out
     )
 
     audit_html = (
-        "<ul>" + "".join(
-            f"<li><strong>{a['horizon']}</strong> ({a['count']} Vergleiche): Ø Abweichung <strong>{a['avg_err']:.1f} %</strong> | Richtungstreffer <strong>{a['dir_rate']:.0f} %</strong></li>"
+        "<ul style='margin:0; padding-left:18px; line-height:1.6;'>" + "".join(
+            f"<li><strong>{a['horizon']}</strong> ({a['count']} Vergleiche): Ø Abweichung <strong>{fmt_de(a['avg_err'], 1, ' %')}</strong> | Richtungstreffer <strong>{int(a['dir_rate'])} %</strong></li>"
             for a in audit_summary
         ) + "</ul>"
-        if audit_summary else
-        "<p style='color:#94a3b8; margin:0;'>Noch keine abgeschlossenen Vergleichszeiträume (7T / 4W / 12W) in <code>prognose_log.csv</code> vorhanden.</p>"
+        if audit_summary else "<p style='color:#94a3b8; margin:0; font-size:0.86rem;'>Noch keine abgeschlossenen Vergleichszeiträume (7T / 4W / 12W) in <code>prognose_log.csv</code>.</p>"
     )
 
-    stable_val = float(latest.get("STABLE_USD", 0.0))
-    stable_str = f"{stable_val / 1e9:,.1f} Mrd. $" if stable_val > 0 else "n/a"
-    m2_val = float(latest.get("FRED_M2", np.nan))
-    m2_str = f"{m2_val / 1000:,.2f} Bio. $" if pd.notna(m2_val) and m2_val > 0 else "n/a"
-    dff_val = float(latest.get("FRED_DFF", np.nan))
-    dff_str = f"{dff_val:.2f} %" if pd.notna(dff_val) else "n/a"
-    hy_val = float(latest.get("FRED_HY", np.nan))
-    hy_str = f"{hy_val:.2f} %" if pd.notna(hy_val) else "n/a"
-    t10_val = float(latest.get("FRED_T10Y2Y", np.nan))
-    t10_str = f"{t10_val:+.2f} %" if pd.notna(t10_val) else "n/a"
+    nl_str = fmt_de(latest.get("FED_NET_LIQ", np.nan), 2, " Bio. $")
+    real10_str = fmt_de(latest.get("FRED_REAL10Y", np.nan), 2, " %")
+    hy_str = fmt_de(latest.get("FRED_HY", np.nan), 2, " %")
+    vix_str = fmt_de(latest.get("VIX", np.nan), 1)
     fee_str = f"{onchain['fee_fast']} sat/vB" if onchain.get("fee_fast") is not None else "n/a"
-    diff_str = f"{onchain['diff_change']:+.2f} % ({onchain['diff_progress']} %)" if onchain.get("diff_change") is not None else "n/a"
-    fr_val = f"{funding['rate_8h']:+.4f} %" if funding.get("rate_8h") is not None else "n/a"
-    fr_sub = f"p.a.: {funding['annual_pct']:+.1f} % ({funding['source']})" if funding.get("annual_pct") is not None else "n/a"
-    dom_val = f"{dom['btc_dom']:.1f} %" if dom.get("btc_dom") is not None else "n/a"
-    dom_sub = f"ETH: {dom['eth_dom']:.1f} % | Gesamt: {dom['total_mcap_eur']/1e12:.2f} Bio. €" if dom.get("total_mcap_eur") else "n/a"
-    wma200_val = f"{f_latest['WMA_200']:,.0f} €" if pd.notna(f_latest.get("WMA_200")) else "n/a"
-    ki_label = "Doppel-KI Ensemble (RF + GBR)" if HAS_SKLEARN else "NumPy Ridge-KI (Handy-Modus)"
-
-    briefing_html = generate_ai_briefing(df, feat, predictions, score_info, fng, onchain, funding, dom)
+    diff_str = fmt_de_signed(onchain.get("diff_change"), 2, " %")
+    fr_val = fmt_de_signed(deriv.get("btc_fr"), 4, " %")
+    oi_str = f"OI: {fmt_de(deriv['btc_oi_mrd'], 2, ' Mrd. $')}" if deriv.get("btc_oi_mrd") is not None else f"p.a.: {fmt_de_signed(deriv.get('btc_ann'), 1, ' %')}"
+    wma200_val = fmt_de(f_latest.get("WMA_200"), 0, " €")
+    ki_label = "3-fach KI-Ensemble (RF + GBR + ExtraTrees)" if HAS_SKLEARN else "NumPy Ridge-KI"
+    eth_btc_str = fmt_de(f_latest.get("ETH_BTC_RATIO", 0), 5)
+    dom_str = f"BTC {fmt_de(dom['btc_dom'], 1, '%')} | ETH {fmt_de(dom['eth_dom'], 1, '%')}" if dom.get("btc_dom") else "n/a"
+    hr_val = f"{fmt_de(hash_rib['sma30'], 1)} / {fmt_de(hash_rib['sma60'], 1)} EH/s" if hash_rib.get("sma30") is not None else "n/a"
 
     html = f"""<!DOCTYPE html>
 <html lang="de">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BTC KI-Radar (v7.2)</title>
-<meta name="theme-color" content="#0f172a">
+<title>BTC & ETH KI-Radar (v8.2)</title>
+<meta name="theme-color" content="#0b1120">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="BTC KI-Radar">
@@ -952,242 +1071,407 @@ def generate_html(df, feat, predictions, top_drivers, corrs, score_info, audit_s
 <link rel="shortcut icon" type="image/png" href="data:image/png;base64,{BTC_ICON_B64}">
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <style>
-    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }}
-    .container {{ max-width: 1420px; margin: 0 auto; }}
-    .header {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid #334155; padding-bottom: 14px; margin-bottom: 20px; }}
-    h1 {{ margin: 0; font-size: 1.55rem; }}
-    .meta {{ color: #94a3b8; font-size: 0.85rem; }}
-    .btn {{ background: #334155; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 0.85rem; }}
-    .btn:hover, .btn.active {{ background: #f59e0b; color: #0f172a; border-color: #f59e0b; font-weight: 700; }}
-    .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-bottom: 20px; }}
-    .season-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(75px, 1fr)); gap: 8px; margin-top: 10px; }}
-    .card {{ background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; }}
-    .kpi-label {{ color: #94a3b8; font-size: 0.82rem; margin-bottom: 6px; }}
-    .kpi-value {{ font-size: 1.35rem; font-weight: 700; }}
-    .kpi-sub {{ font-size: 0.79rem; margin-top: 4px; color: #cbd5e1; }}
-    .ampel-box {{ border-left: 6px solid {color}; background: #1e293b; padding: 18px; border-radius: 12px; margin-bottom: 20px; }}
-    .score-badge {{ display: inline-block; background: {color}; color: #0f172a; font-weight: 800; padding: 4px 12px; border-radius: 999px; font-size: 0.95rem; margin-right: 10px; }}
-    table {{ width: 100%; border-collapse: collapse; margin-top: 8px; }}
-    th, td {{ text-align: left; padding: 8px 8px; border-bottom: 1px solid #334155; font-size: 0.86rem; }}
-    th {{ color: #94a3b8; font-size: 0.76rem; text-transform: uppercase; }}
-    .chart-wrap {{ height: 340px; position: relative; }}
-    .two-col {{ display: grid; grid-template-columns: 1.3fr 1fr; gap: 18px; margin-bottom: 20px; }}
-    .equal-col {{ display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 20px; }}
-    .bar-bg {{ background: #0f172a; border-radius: 999px; height: 12px; overflow: hidden; margin-top: 8px; }}
-    .bar-fill {{ background: linear-gradient(90deg, #f59e0b, #22c55e); height: 100%; width: {halving['pct']}%; }}
-    input, select {{ background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 7px 10px; font-size: 0.9rem; }}
-    details summary {{ cursor: pointer; color: #38bdf8; font-weight: 600; margin-top: 10px; }}
-    @media (max-width: 960px) {{ .two-col, .equal-col {{ grid-template-columns: 1fr; }} }}
+    :root {{
+        --bg: #0b1120;
+        --card: rgba(30, 41, 59, 0.72);
+        --border: rgba(148, 163, 184, 0.16);
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --accent: #f59e0b;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        background: radial-gradient(circle at 12% 0%, #172554 0%, #0b1120 45%, #070b14 100%);
+        color: var(--text);
+        margin: 0;
+        padding: 14px 14px 80px 14px;
+        min-height: 100vh;
+    }}
+    .num {{ font-variant-numeric: tabular-nums; }}
+    .container {{ max-width: 1380px; margin: 0 auto; }}
+    .header {{
+        display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+        border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 14px;
+    }}
+    h1 {{ margin: 0; font-size: 1.38rem; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; }}
+    .meta {{ color: var(--muted); font-size: 0.79rem; margin-top: 4px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }}
+    .live-dot {{
+        display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #22c55e;
+        box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); animation: pulse 2s infinite;
+    }}
+    @keyframes pulse {{
+        0% {{ box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }}
+        70% {{ box-shadow: 0 0 0 8px rgba(34, 197, 94, 0); }}
+        100% {{ box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }}
+    }}
+    .nav-bar {{
+        position: sticky; top: 0; z-index: 100; display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+        background: rgba(11, 17, 32, 0.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+        padding: 10px 0 12px 0; margin-bottom: 16px; border-bottom: 1px solid var(--border);
+    }}
+    .nav-btn {{
+        background: rgba(30, 41, 59, 0.85); color: #cbd5e1; border: 1px solid var(--border);
+        border-radius: 12px; padding: 12px 10px; font-size: 0.92rem; font-weight: 700; cursor: pointer;
+        text-align: center; transition: all 0.2s ease;
+    }}
+    .nav-btn.active {{
+        background: linear-gradient(135deg, #f59e0b 0%, #fbbf24 100%); color: #0b1120;
+        border-color: #fbbf24; box-shadow: 0 4px 16px rgba(245, 158, 11, 0.32);
+    }}
+    .page-section {{ display: none; animation: fadeIn 0.22s ease; }}
+    .page-section.active {{ display: block; }}
+    @keyframes fadeIn {{ from {{ opacity: 0; transform: translateY(4px); }} to {{ opacity: 1; transform: translateY(0); }} }}
+    .btn {{
+        background: rgba(51, 65, 85, 0.8); color: #f8fafc; border: 1px solid var(--border);
+        border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 0.82rem; font-weight: 600; transition: all 0.15s;
+    }}
+    .btn:hover, .btn.active {{ background: #f59e0b; color: #0b1120; border-color: #f59e0b; }}
+    .card {{
+        background: var(--card); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+        border: 1px solid var(--border); border-radius: 16px; padding: 16px; margin-bottom: 16px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    }}
+    .grid, .equal-col, .two-col {{ display: grid; gap: 14px; margin-bottom: 16px; }}
+    .grid {{ grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); }}
+    .equal-col {{ grid-template-columns: 1fr 1fr; }}
+    .two-col {{ grid-template-columns: 1.25fr 1fr; }}
+    .grid .card, .equal-col .card, .two-col .card {{ margin-bottom: 0; }}
+    .zoom-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-top: 12px; }}
+    .season-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(66px, 1fr)); gap: 8px; margin-top: 10px; }}
+    .kpi-label {{ color: var(--muted); font-size: 0.79rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 6px; }}
+    .kpi-value {{ font-size: 1.32rem; font-weight: 800; letter-spacing: -0.01em; }}
+    .kpi-sub {{ font-size: 0.78rem; margin-top: 4px; color: #cbd5e1; }}
+    .ampel-box {{
+        border-left: 6px solid {color}; background: linear-gradient(135deg, rgba(30,41,59,0.9), rgba(15,23,42,0.9));
+        border-top: 1px solid var(--border); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+        padding: 18px; border-radius: 16px; margin-bottom: 16px; box-shadow: 0 10px 28px rgba(0,0,0,0.3);
+    }}
+    .gauge-track {{
+        position: relative; height: 10px; border-radius: 99px; margin: 12px 0 6px 0;
+        background: linear-gradient(90deg, #ef4444 0%, #eab308 45%, #84cc16 70%, #22c55e 100%);
+    }}
+    .gauge-pin {{
+        position: absolute; top: -4px; width: 18px; height: 18px; border-radius: 50%;
+        background: #ffffff; border: 3px solid #0b1120; box-shadow: 0 0 8px rgba(0,0,0,0.6);
+        transform: translateX(-50%);
+    }}
+    .score-badge {{ display: inline-block; background: {color}; color: #0b1120; font-weight: 800; padding: 4px 12px; border-radius: 999px; font-size: 0.9rem; }}
+    .eth-badge {{ display: inline-block; background: {eth_color}; color: #0b1120; font-weight: 800; padding: 4px 12px; border-radius: 999px; font-size: 0.84rem; }}
+    .tbl-wrap {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
+    table {{ width: 100%; border-collapse: collapse; margin-top: 6px; }}
+    th, td {{ text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(148,163,184,0.14); font-size: 0.83rem; }}
+    th {{ color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }}
+    .chart-wrap {{ height: 330px; position: relative; }}
+    .bar-bg {{ background: #0b1220; border-radius: 999px; height: 11px; overflow: hidden; margin-top: 8px; }}
+    .bar-fill {{ background: linear-gradient(90deg, #f59e0b, #22c55e); height: 100%; border-radius: 999px; }}
+    input, select {{
+        background: #0b1220; color: #f8fafc; border: 1px solid rgba(148,163,184,0.3);
+        border-radius: 8px; padding: 8px 10px; font-size: 0.9rem; outline: none;
+    }}
+    input:focus, select:focus {{ border-color: #f59e0b; }}
+    @media (max-width: 900px) {{ .two-col, .equal-col {{ grid-template-columns: 1fr; }} }}
+    @media print {{ .nav-bar, .btn {{ display: none !important; }} .page-section {{ display: block !important; }} body {{ background: #0b1120; }} }}
 </style>
 </head>
 <body>
 <div class="container">
     <div class="header">
         <div>
-            <h1 style="display:flex; align-items:center; gap:10px;"><img src="data:image/png;base64,{BTC_ICON_B64}" alt="BTC" style="width:34px; height:34px; border-radius:50%;">Globaler Akteurs- &amp; Bitcoin KI-Radar (v7.2)</h1>
-            <div class="meta">Stand: {now_str} | {len(TICKERS)} Märkte + FRED + Derivate + On-Chain + Persönliche Ampel-Bewertung</div>
-        </div>
-        <button class="btn" onclick="window.print()">Bericht drucken / PDF</button>
-    </div>
-
-    <div class="ampel-box">
-        <div style="margin-bottom: 8px;">
-            <span class="score-badge">Kauf-Score: {score} / 100</span>
-            <strong style="font-size: 1.15rem; color: {color};">{status}</strong>
-        </div>
-        <p style="margin: 0; line-height: 1.5; color: #e2e8f0;">{advice}</p>
-    </div>
-
-    <div class="card" style="margin-bottom: 20px;">
-        <h2 style="margin-top:0; font-size:1.15rem;">KI-Lagebericht &amp; Strategische Auswertung</h2>
-        {briefing_html}
-    </div>
-
-    <div class="equal-col">
-        <div class="card" style="border-top: 4px solid #22c55e;">
-            <h2 style="margin-top:0; font-size:1.08rem; color:#22c55e;">Was aktuell GUT für dich ist (Rückenwind / Kaufchance)</h2>
-            <ul style="margin:0; padding-left:18px; line-height:1.5; font-size:0.88rem; color:#e2e8f0;">{good_html}</ul>
-        </div>
-        <div class="card" style="border-top: 4px solid #ef4444;">
-            <h2 style="margin-top:0; font-size:1.08rem; color:#ef4444;">Was sich aktuell NICHT so gut entwickelt (Gegenwind / Vorsicht)</h2>
-            <ul style="margin:0; padding-left:18px; line-height:1.5; font-size:0.88rem; color:#e2e8f0;">{bad_html}</ul>
-        </div>
-    </div>
-
-    <div class="grid">
-        <div class="card" style="border-top: 3px solid {sc['btc']['color']};">
-            <div class="kpi-label">Bitcoin (BTC)</div>
-            <div class="kpi-value">{latest['BTC_EUR']:,.0f} €</div>
-            <div class="kpi-sub">USD: {latest.get('BTC_USD', 0):,.0f} $ | RSI(14): {f_latest['RSI_14']:.1f}</div>
-            {_sig_badge(sc['btc'])}
-        </div>
-        <div class="card" style="border-top: 3px solid {sc['mayer']['color']};">
-            <div class="kpi-label">Mayer Multiple &amp; 200W-Boden</div>
-            <div class="kpi-value">{f_latest['MAYER_MULTIPLE']:.2f}x</div>
-            <div class="kpi-sub">200D: {f_latest['SMA_200']:,.0f} € | 200W: {wma200_val}</div>
-            {_sig_badge(sc['mayer'])}
-        </div>
-        <div class="card" style="border-top: 3px solid {sc['fed']['color']};">
-            <div class="kpi-label">Fed-Liquidität &amp; Zinskurve</div>
-            <div class="kpi-value">Zins: {dff_str}</div>
-            <div class="kpi-sub">M2: {m2_str} ({f_latest['M2_YOY']:+.1f}%) | 10J-2J: {t10_str}</div>
-            {_sig_badge(sc['fed'])}
-        </div>
-        <div class="card" style="border-top: 3px solid {sc['hy']['color']};">
-            <div class="kpi-label">US Kreditstress (High-Yield)</div>
-            <div class="kpi-value">{hy_str}</div>
-            <div class="kpi-sub">(&lt;4% entspannt | &gt;5% Stress | &gt;7% Krise)</div>
-            {_sig_badge(sc['hy'])}
-        </div>
-        <div class="card" style="border-top: 3px solid {sc['funding']['color']};">
-            <div class="kpi-label">Derivate: Funding Rate (8h)</div>
-            <div class="kpi-value">{fr_val}</div>
-            <div class="kpi-sub">{fr_sub}</div>
-            {_sig_badge(sc['funding'])}
-        </div>
-        <div class="card" style="border-top: 3px solid {sc['dom']['color']};">
-            <div class="kpi-label">BTC-Dominanz &amp; Gesamtmarkt</div>
-            <div class="kpi-value">{dom_val}</div>
-            <div class="kpi-sub">{dom_sub}</div>
-            {_sig_badge(sc['dom'])}
-        </div>
-        <div class="card" style="border-top: 3px solid {sc['onchain']['color']};">
-            <div class="kpi-label">On-Chain Netzwerk (Mempool)</div>
-            <div class="kpi-value">{fee_str}</div>
-            <div class="kpi-sub">Difficulty-Trend: {diff_str}</div>
-            {_sig_badge(sc['onchain'])}
-        </div>
-        <div class="card" style="border-top: 3px solid {sc['fng']['color']};">
-            <div class="kpi-label">Fear &amp; Greed / Stablecoins</div>
-            <div class="kpi-value">{f"{fng['value']} / 100" if fng.get('value') is not None else "n/a"}</div>
-            <div class="kpi-sub">Stable: {stable_str} ({f_latest['STABLE_CHG_30D']:+.1f}%) | ETH: {latest.get('ETH_EUR', 0):,.0f} €</div>
-            {_sig_badge(sc['fng'])}
-        </div>
-    </div>
-
-    <div class="card" style="margin-bottom: 20px;">
-        <div style="display:flex; justify-content:space-between; flex-wrap:wrap; font-size:0.9rem;">
-            <strong>Bitcoin-Halving-Zyklus (Halving 4: 20.04.2024)</strong>
-            <span>Tag <strong>{halving['days_since']}</strong> | Fortschritt: <strong>{halving['pct']} %</strong> | Noch ca. {halving['days_left']} Tage bis Halving 5</span>
-        </div>
-        <div class="bar-bg"><div class="bar-fill"></div></div>
-    </div>
-
-    <div class="card" style="margin-bottom: 20px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
-            <h2 style="margin:0; font-size:1.15rem;">Bitcoin-Verlauf vs. 200-Tage-, 50-Wochen- &amp; 200-Wochen-Linie</h2>
-            <div style="display:flex; gap:6px;">
-                <button class="btn" onclick="setRange(90, this)">90T</button>
-                <button class="btn" onclick="setRange(180, this)">180T</button>
-                <button class="btn active" onclick="setRange(365, this)">1 Jahr</button>
-                <button class="btn" onclick="setRange(1460, this)">4 Jahre</button>
+            <h1><img src="data:image/png;base64,{BTC_ICON_B64}" alt="BTC" style="width:34px; height:34px; border-radius:50%; box-shadow:0 0 12px rgba(247,147,26,0.45);">Krypto KI-Radar: BTC &amp; ETH (v8.2)</h1>
+            <div class="meta">
+                <span><span class="live-dot"></span> <strong id="liveBadge" style="color:#4ade80;">LIVE</strong></span>
+                <span>KI-Stand: {now_str}</span>
+                <span>| {len(TICKERS)} Märkte + Fed Net Liquidity + {ki_label}</span>
             </div>
         </div>
-        <div class="chart-wrap"><canvas id="btcChart"></canvas></div>
-    </div>
-
-    <div class="card" style="margin-bottom: 20px;">
-        <h2 style="margin-top:0; font-size:1.1rem;">Historische Bitcoin-Saisonalität (Ø Monatsrendite, 5 Jahre – aktueller Monat markiert)</h2>
-        <div class="season-grid">{season_html}</div>
-    </div>
-
-    <div class="two-col">
-        <div class="card">
-            <h2 style="margin-top:0; font-size:1.15rem;">KI-Prognose-Matrix ({ki_label})</h2>
-            <table>
-                <thead><tr><th>Horizont</th><th>Zielkurs &amp; 25–75% Korridor</th><th>Erwartung</th><th>Steig-W.</th><th>Backtest</th></tr></thead>
-                <tbody>{pred_rows_html}</tbody>
-            </table>
-        </div>
-        <div class="card">
-            <h2 style="margin-top:0; font-size:1.15rem;">Top-Treiber der KI (4-Wochen-Modell)</h2>
-            <div style="height:240px; position:relative; margin-bottom:16px;"><canvas id="driverChart"></canvas></div>
-            <h3 style="margin:12px 0 6px 0; font-size:1rem;">90-Tage-Korrelation mit Bitcoin</h3>
-            <table>
-                <thead><tr><th>Markt / Akteur</th><th>Korr.</th><th>Regime</th></tr></thead>
-                <tbody>{corr_rows_html}</tbody>
-            </table>
+        <div style="display:flex; gap:8px;">
+            <button class="btn" onclick="location.reload()">↻ Neu laden</button>
+            <button class="btn" onclick="window.print()">PDF / Drucken</button>
         </div>
     </div>
 
-    <div class="two-col">
-        <div class="card">
-            <h2 style="margin-top:0; font-size:1.15rem;">Mein Portfolio- &amp; 70/30-Rebalancing-Check (100 % lokal)</h2>
-            <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
-                <label>BTC Bestand: <input type="number" id="myBtc" step="0.001" min="0" placeholder="z.B. 0.25" style="width:105px;"></label>
-                <label>ETH Bestand: <input type="number" id="myEth" step="0.01" min="0" placeholder="z.B. 2.5" style="width:105px;"></label>
+    <div class="nav-bar">
+        <button id="tabBtn1" class="nav-btn active" onclick="switchPage(1)">📊 Seite 1: Kurs &amp; KI-Radar</button>
+        <button id="tabBtn2" class="nav-btn" onclick="switchPage(2)">🧠 Seite 2: Experten, Makro &amp; Rechner</button>
+    </div>
+
+    <!-- ==================== SEITE 1: KURS & KI-RADAR ==================== -->
+    <div id="page1" class="page-section active">
+        <div class="ampel-box">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:6px;">
+                <span class="score-badge">BTC Score: {score} / 100</span>
+                <strong style="font-size: 1.06rem; color: {color};">{status}</strong>
+                <span class="eth-badge">ETH Score: {eth_score} / 100 ({eth_status})</span>
             </div>
-            <div id="portfolioResult" style="background:#0f172a; padding:14px; border-radius:8px; line-height:1.6; font-size:0.9rem; margin-bottom:18px;"></div>
-
-            <h2 style="margin-top:0; font-size:1.1rem;">Interaktiver Tranchen- &amp; DCA-Rechner</h2>
-            <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
-                <label>Budget (€): <input type="number" id="budgetInput" value="2000" min="50" step="50" style="width:105px;"></label>
-                <label>Aufteilung:
-                    <select id="splitSelect">
-                        <option value="100">100 % BTC</option>
-                        <option value="70" selected>70 % BTC / 30 % ETH</option>
-                    </select>
-                </label>
+            <div class="gauge-track"><div class="gauge-pin" style="left:{score}%;"></div></div>
+            <div style="display:flex; justify-content:space-between; font-size:0.7rem; color:#94a3b8; margin-bottom:10px;">
+                <span>0 (Überhitzt)</span><span>50 (Neutral)</span><span>100 (Top-Kaufzone)</span>
             </div>
-            <div id="trancheResult" style="background:#0f172a; padding:14px; border-radius:8px; line-height:1.6; font-size:0.9rem;"></div>
+            <p style="margin: 0; line-height: 1.55; font-size: 0.9rem; color: #e2e8f0;">{advice}</p>
         </div>
+
+        <div class="equal-col">
+            <div class="card" style="border-top: 4px solid #22c55e;">
+                <h2 style="margin-top:0; font-size:1.02rem; color:#4ade80;">Was aktuell GUT für dich ist</h2>
+                <ul style="margin:0; padding-left:18px; line-height:1.55; font-size:0.86rem; color:#e2e8f0;">{good_html}</ul>
+            </div>
+            <div class="card" style="border-top: 4px solid #ef4444;">
+                <h2 style="margin-top:0; font-size:1.02rem; color:#f87171;">Was aktuell Gegenwind / Vorsicht bedeutet</h2>
+                <ul style="margin:0; padding-left:18px; line-height:1.55; font-size:0.86rem; color:#e2e8f0;">{bad_html}</ul>
+            </div>
+        </div>
+
+        <div class="grid">
+            <div class="card" style="border-top: 3px solid {sc['btc']['color']};">
+                <div class="kpi-label">Bitcoin (BTC) &amp; Ethereum (ETH)</div>
+                <div class="kpi-value num"><span id="liveBtc">{fmt_de(latest['BTC_EUR'], 0, ' €')}</span> <span style="font-size:0.95rem; color:#38bdf8;">| <span id="liveEth">{fmt_de(latest.get('ETH_EUR', 0), 0, ' €')}</span></span></div>
+                <div class="kpi-sub">ETH/BTC: {eth_btc_str} | {dom_str}</div>
+                {_sig_badge(sc['btc'])}
+            </div>
+            <div class="card" style="border-top: 3px solid {sc['mayer']['color']};">
+                <div class="kpi-label">Mayer Multiple &amp; 200W-Boden</div>
+                <div class="kpi-value num">{fmt_de(f_latest['MAYER_MULTIPLE'], 2)}x</div>
+                <div class="kpi-sub">200D: {fmt_de(f_latest['SMA_200'], 0, ' €')} | 200W: {wma200_val}</div>
+                {_sig_badge(sc['mayer'])}
+            </div>
+            <div class="card" style="border-top: 3px solid {sc['onchain']['color']};">
+                <div class="kpi-label">Mempool &amp; BitBox02 Transfer</div>
+                <div class="kpi-value num">{fee_str}</div>
+                <div class="kpi-sub">Difficulty-Trend: {diff_str}</div>
+                {_sig_badge(sc['onchain'])}
+            </div>
+            <div class="card" style="border-top: 3px solid {sc['bb']['color']};">
+                <div class="kpi-label">Stimmung &amp; Ausbruch-Radar</div>
+                <div class="kpi-value num">F&amp;G: {fng['value']}/100 | BB: {fmt_de(f_latest['BB_WIDTH'], 1, '%')}</div>
+                <div class="kpi-sub">{fng['label']} | 1J-Drawdown: {fmt_de(f_latest['DRAWDOWN_365'], 1, '%')}</div>
+                {_sig_badge(sc['bb'])}
+            </div>
+        </div>
+
+        <div class="equal-col">
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.05rem; color:#f59e0b;">Bitcoin (BTC) – Höchst- &amp; Tiefstwerte (EUR)</h2>
+                <div class="tbl-wrap">
+                    <table>
+                        <thead><tr><th>Zeitraum</th><th>Tiefstwert</th><th>Höchstwert</th><th>Position</th></tr></thead>
+                        <tbody>{_extremes_table_html(btc_ext)}</tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.05rem; color:#38bdf8;">Ethereum (ETH) – Höchst- &amp; Tiefstwerte (EUR)</h2>
+                <div class="tbl-wrap">
+                    <table>
+                        <thead><tr><th>Zeitraum</th><th>Tiefstwert</th><th>Höchstwert</th><th>Position</th></tr></thead>
+                        <tbody>{_extremes_table_html(eth_ext)}</tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
         <div class="card">
-            <h2 style="margin-top:0; font-size:1.15rem;">Globaler Akteurs-Radar (30-Tage-Trend)</h2>
-            <table>
-                <thead><tr><th>Akteurs-Gruppe</th><th>30T-Index</th></tr></thead>
-                <tbody>{actor_rows_html}</tbody>
-            </table>
-            <details>
-                <summary>Alle {len(TICKERS)} Einzelquellen anzeigen (30T-Performance)</summary>
-                <table>
-                    <thead><tr><th>Ticker</th><th>Aktuell</th><th>30T</th></tr></thead>
-                    <tbody>{single_table_html}</tbody>
-                </table>
-            </details>
-            <h3 style="margin:18px 0 10px 0; font-size:1rem;">Aktuelle Markt-Schlagzeilen (RSS-Scanner)</h3>
-            <ul style="list-style:none; padding:0; margin:0; font-size:0.86rem;">{news_html}</ul>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+                <h2 id="chartTitle" style="margin:0; font-size:1.08rem;">Bitcoin-Verlauf vs. 200T-, 50W- &amp; 200W-Linie</h2>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button class="btn asset-btn active" onclick="setAsset('btc', this)">BTC</button>
+                    <button class="btn asset-btn" onclick="setAsset('eth', this)">ETH</button>
+                    <span style="width:6px;"></span>
+                    <button class="btn range-btn" onclick="setRange(90, this)">90T</button>
+                    <button class="btn range-btn" onclick="setRange(180, this)">180T</button>
+                    <button class="btn range-btn active" onclick="setRange(365, this)">1 Jahr</button>
+                    <button class="btn range-btn" onclick="setRange(1460, this)">4 Jahre</button>
+                </div>
+            </div>
+            <div class="chart-wrap"><canvas id="btcChart"></canvas></div>
+        </div>
+
+        <div class="equal-col">
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.05rem; color:#f59e0b;">Bitcoin 3-fach KI-Prognose (RF + GBR + ExtraTrees)</h2>
+                <div class="tbl-wrap">
+                    <table>
+                        <thead><tr><th>Horizont</th><th>Zielkurs &amp; Korridor</th><th>Erw.</th><th>Steig-W.</th><th>Backtest</th></tr></thead>
+                        <tbody>{_pred_rows(btc_preds)}</tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.05rem; color:#38bdf8;">Ethereum 3-fach KI-Prognose (7T – 12W)</h2>
+                <div class="tbl-wrap">
+                    <table>
+                        <thead><tr><th>Horizont</th><th>Zielkurs &amp; Korridor</th><th>Erw.</th><th>Steig-W.</th><th>Backtest</th></tr></thead>
+                        <tbody>{_pred_rows(eth_preds)}</tbody>
+                    </table>
+                </div>
+            </div>
         </div>
     </div>
 
-    <div class="card" style="margin-bottom: 20px;">
-        <h2 style="margin-top:0; font-size:1.15rem;">KI-Wissensdatenbank &amp; Entscheidungs-Regelwerk</h2>
-        <details open>
-            <summary>Gesichertes Grundlagenwissen zu Kennzahlen, Makro &amp; Sicherheit ein-/ausblenden</summary>
-            <ul style="line-height:1.65; color:#cbd5e1; margin-top:10px;">
-                <li><strong>200-Wochen-Linie (200-WMA) &amp; Mayer Multiple:</strong> Die 200-Wochen-Linie war in der gesamten Bitcoin-Historie der härteste Langfrist-Boden. Ein Mayer Multiple unter <strong>0,80</strong> markierte fast immer extrem günstige Akkumulationszonen.</li>
-                <li><strong>High-Yield-Spread &amp; Zinskurve (FRED):</strong> Steigt der High-Yield-Risikoaufschlag sprunghaft über <strong>5–6 %</strong>, herrscht akuter Stress im US-Kreditsystem – dann verkaufen Institutionen kurzfristig alle Risiko-Assets (Cash-Beschaffung), bevor Zentralbanken gegensteuern.</li>
-                <li><strong>Perpetual Funding Rate (Derivate):</strong> Negative Funding Rates bedeuten, dass Leerverkäufer (Shorts) überwiegen – oft ein starkes Zeichen für eine bereinigte Bodenbildung. Werte über +0,05 %/8h warnen vor überhitztem Hebel.</li>
-                <li><strong>Steuer &amp; Self-Custody (Deutschland):</strong> Nach <strong>§ 23 EStG</strong> sind private Veräußerungsgewinne bei BTC und ETH nach <strong>über 1 Jahr Haltefrist steuerfrei</strong>. Bestände zügig auf die BitBox02 auszahlen, Adresse auf dem Hardware-Display prüfen und Transaktionen lückenlos in Blockpit dokumentieren.</li>
-            </ul>
-        </details>
-    </div>
+    <!-- ==================== SEITE 2: EXPERTEN, MAKRO & RECHNER ==================== -->
+    <div id="page2" class="page-section">
+        <div class="equal-col">
+            <div class="card" style="border-top: 4px solid {power_law['color']};">
+                <h2 style="margin-top:0; font-size:1.08rem;">Bitcoin Power-Law Langfrist-Kompass</h2>
+                <div style="font-size:0.84rem; color:#cbd5e1; margin-bottom:10px;">
+                    Mathematisches Langfrist-Modell seit Genesis-Block (Tag {fmt_de(power_law['days'], 0)}) – Orientierung statt Tagesrauschen:
+                </div>
+                <div style="margin-bottom:8px;">
+                    <span style="display:inline-block; padding:4px 10px; border-radius:6px; font-weight:800; font-size:0.8rem; background:{power_law['color']}22; color:{power_law['color']}; border:1px solid {power_law['color']}66;">{power_law['zone']}</span>
+                </div>
+                <div style="display:flex; justify-content:space-between; font-size:0.82rem; margin-top:10px; flex-wrap:wrap; gap:6px;">
+                    <span>Boden: <strong class="num">{fmt_de(power_law['support_eur'], 0, ' €')}</strong></span>
+                    <span>Fair Value: <strong class="num" style="color:#f59e0b;">{fmt_de(power_law['fair_eur'], 0, ' €')}</strong></span>
+                    <span>Blase: <strong class="num">{fmt_de(power_law['top_eur'], 0, ' €')}</strong></span>
+                </div>
+                <div class="bar-bg"><div class="bar-fill" style="width:{power_law['pos_pct']}%;"></div></div>
+                <div style="font-size:0.78rem; color:#94a3b8; margin-top:7px;">
+                    Aktueller BTC-Kurs liegt <strong class="num">{fmt_de_signed(power_law['diff_pct'], 1, ' %')}</strong> zum historischen Power-Law Fair Value.
+                </div>
+            </div>
 
-    <div class="card" style="margin-bottom: 20px;">
-        <h2 style="margin-top:0; font-size:1.15rem;">Prognose-Kontrolle (Historische Selbstprüfung aus Log)</h2>
-        {audit_html}
+            <div class="card" style="border-top: 4px solid #f59e0b;">
+                <h2 style="margin-top:0; font-size:1.08rem;">„Zoom-Out“ Langfrist-Check (3 Jahre)</h2>
+                <div style="font-size:0.84rem; color:#cbd5e1;">
+                    Nüchterner Kaufkraft-Vergleich im Sinne langfristiger Bitcoin-Strategen (DCA, Self-Custody, &gt; 1 Jahr Haltefrist):
+                </div>
+                <div class="zoom-grid">{zoom_html}</div>
+            </div>
+        </div>
+
+        <div class="equal-col">
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.08rem; color:#f59e0b;">Deutschsprachige Bitcoin-Experten (Blocktrainer &amp; BTC-ECHO)</h2>
+                <ul style="list-style:none; padding:0; margin:0; font-size:0.86rem;">
+                    {_news_list_html(de_news, "Aktuell keine deutschsprachigen RSS-Beiträge abrufbar.")}
+                </ul>
+            </div>
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.08rem; color:#38bdf8;">Internationale Markt-Schlagzeilen (CoinDesk / Cointelegraph)</h2>
+                <ul style="list-style:none; padding:0; margin:0; font-size:0.86rem;">
+                    {_news_list_html(intl_news, "Aktuell keine internationalen Schlagzeilen abrufbar.")}
+                </ul>
+            </div>
+        </div>
+
+        <div class="equal-col">
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.08rem;">Mein 70/30-Portfolio-Rebalancing (100 % lokal)</h2>
+                <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+                    <label>BTC Bestand: <input type="number" id="myBtc" step="0.001" min="0" placeholder="z.B. 0.25" style="width:110px;"></label>
+                    <label>ETH Bestand: <input type="number" id="myEth" step="0.01" min="0" placeholder="z.B. 2.5" style="width:110px;"></label>
+                </div>
+                <div id="portfolioResult" style="background:rgba(11,18,32,0.85); padding:14px; border-radius:10px; line-height:1.6; font-size:0.88rem;"></div>
+            </div>
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.08rem;">Interaktiver Tranchen- &amp; DCA-Rechner</h2>
+                <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
+                    <label>Budget (€): <input type="number" id="budgetInput" value="2000" min="50" step="50" style="width:105px;"></label>
+                    <label>Split:
+                        <select id="splitSelect">
+                            <option value="100">100 % BTC</option>
+                            <option value="70" selected>70 % BTC / 30 % ETH</option>
+                        </select>
+                    </label>
+                </div>
+                <div id="trancheResult" style="background:rgba(11,18,32,0.85); padding:14px; border-radius:10px; line-height:1.6; font-size:0.88rem;"></div>
+            </div>
+        </div>
+
+        <div class="grid">
+            <div class="card" style="border-top: 3px solid {sc['fed']['color']};">
+                <div class="kpi-label">Fed Net Liquidity &amp; Realzins</div>
+                <div class="kpi-value num">{nl_str}</div>
+                <div class="kpi-sub">30T: {fmt_de_signed(f_latest['NET_LIQ_CHG_30D'], 1, '%')} | Realzins 10J: {real10_str}</div>
+                {_sig_badge(sc['fed'])}
+            </div>
+            <div class="card" style="border-top: 3px solid {sc['hy']['color']};">
+                <div class="kpi-label">US Kreditstress &amp; Wall-Street VIX</div>
+                <div class="kpi-value num">HY: {hy_str} | VIX: {vix_str}</div>
+                <div class="kpi-sub">(&lt;4 % entspannt | &gt;5 % Stress)</div>
+                {_sig_badge(sc['hy'])}
+            </div>
+            <div class="card" style="border-top: 3px solid {sc['funding']['color']};">
+                <div class="kpi-label">Derivate: Funding &amp; Open Interest</div>
+                <div class="kpi-value num">{fr_val}</div>
+                <div class="kpi-sub">{oi_str} ({deriv['source']})</div>
+                {_sig_badge(sc['funding'])}
+            </div>
+            <div class="card" style="border-top: 3px solid {sc['hash']['color']};">
+                <div class="kpi-label">On-Chain Hash Ribbons (Miner)</div>
+                <div class="kpi-value num">{hr_val}</div>
+                <div class="kpi-sub">30T vs. 60T Hashrate-Trend</div>
+                {_sig_badge(sc['hash'])}
+            </div>
+        </div>
+
+        <div class="card">
+            <div style="display:flex; justify-content:space-between; flex-wrap:wrap; font-size:0.86rem; gap:6px;">
+                <strong>Bitcoin-Halving-Zyklus (Halving 4: 20.04.2024)</strong>
+                <span>Tag <strong>{halving['days_since']}</strong> | Fortschritt: <strong>{fmt_de(halving['pct'], 1, ' %')}</strong> | Noch ca. {halving['days_left']} Tage bis Halving 5</span>
+            </div>
+            <div class="bar-bg"><div class="bar-fill" style="width:{halving['pct']}%;"></div></div>
+        </div>
+
+        <div class="card">
+            <h2 style="margin-top:0; font-size:1.05rem;">Historische Bitcoin-Saisonalität (Ø Monatsrendite, 5 Jahre)</h2>
+            <div class="season-grid">{season_html}</div>
+        </div>
+
+        <div class="two-col">
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.08rem;">Globaler Akteurs-Radar (30-Tage-Trend)</h2>
+                <div class="tbl-wrap">
+                    <table>
+                        <thead><tr><th>Akteurs-Gruppe</th><th>30T-Index</th></tr></thead>
+                        <tbody>{actor_rows_html}</tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.08rem;">Top-Treiber der KI (inkl. 45T Liquiditäts-Lag)</h2>
+                <div style="height:215px; position:relative; margin-bottom:14px;"><canvas id="driverChart"></canvas></div>
+                <h3 style="margin:12px 0 6px 0; font-size:0.96rem;">90-Tage-Korrelation mit Bitcoin</h3>
+                <div class="tbl-wrap">
+                    <table>
+                        <thead><tr><th>Markt / Akteur</th><th>Korr.</th><th>Regime</th></tr></thead>
+                        <tbody>{corr_rows_html}</tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2 style="margin-top:0; font-size:1.08rem;">Prognose-Kontrolle (Historische Selbstprüfung aus Log)</h2>
+            {audit_html}
+        </div>
     </div>
 </div>
 
 <script>
-const FULL_LABELS = {json.dumps(full_labels)};
-const FULL_BTC = {json.dumps(full_btc)};
-const FULL_SMA200 = {json.dumps(full_sma200)};
-const FULL_WMA50 = {json.dumps(full_wma50)};
-const FULL_WMA200 = {json.dumps(full_wma200)};
+const CHART_DATA = {json.dumps(chart_payload)};
+const DRIVER_LABELS = {json.dumps([d['label'] for d in top_drivers])};
+const DRIVER_DATA = {json.dumps([d['pct'] for d in top_drivers])};
 
 let btcChart = null;
-function setRange(days, btn) {{
-    document.querySelectorAll('.header ~ .card .btn').forEach(b => b.classList.remove('active'));
-    if (btn) btn.classList.add('active');
-    const n = Math.min(days, FULL_LABELS.length);
-    const l = FULL_LABELS.slice(-n);
-    const b = FULL_BTC.slice(-n);
-    const s = FULL_SMA200.slice(-n);
-    const w50 = FULL_WMA50.slice(-n);
-    const w200 = FULL_WMA200.slice(-n);
-    const vals = [...b, ...s, ...w50, ...w200].filter(v => v !== null);
-    const yMin = Math.max(0, Math.floor((Math.min(...vals) * 0.92) / 5000) * 5000);
-    const yMax = Math.ceil((Math.max(...vals) * 1.05) / 5000) * 5000;
+let driverChart = null;
+let activeAsset = 'btc';
+let activeDays = 365;
+
+function renderMainChart() {{
+    const ds = CHART_DATA[activeAsset];
+    const n = Math.min(activeDays, CHART_DATA.labels.length);
+    const l = CHART_DATA.labels.slice(-n);
+    const p = ds.price.slice(-n);
+    const s = ds.sma200.slice(-n);
+    const w50 = ds.wma50.slice(-n);
+    const w200 = ds.wma200.slice(-n);
+    const vals = [...p, ...s, ...w50, ...w200].filter(v => v !== null);
+    const step = ds.step;
+    const yMin = Math.max(0, Math.floor((Math.min(...vals) * 0.92) / step) * step);
+    const yMax = Math.ceil((Math.max(...vals) * 1.05) / step) * step;
+
+    document.getElementById('chartTitle').textContent = (activeAsset === 'btc' ? 'Bitcoin' : 'Ethereum') + '-Verlauf vs. 200T-, 50W- & 200W-Linie';
 
     if (btcChart) btcChart.destroy();
     btcChart = new Chart(document.getElementById('btcChart'), {{
@@ -1195,46 +1479,75 @@ function setRange(days, btn) {{
         data: {{
             labels: l,
             datasets: [
-                {{ label: 'BTC (EUR)', data: b, borderColor: '#f59e0b', borderWidth: 2, pointRadius: 0 }},
-                {{ label: '200-Tage-Linie', data: s, borderColor: '#38bdf8', borderWidth: 2, borderDash: [6, 4], pointRadius: 0 }},
-                {{ label: '50-Wochen-Linie', data: w50, borderColor: '#c084fc', borderWidth: 2, pointRadius: 0 }},
-                {{ label: '200-Wochen-Linie (Boden)', data: w200, borderColor: '#22c55e', borderWidth: 2, borderDash: [3, 3], pointRadius: 0 }}
+                {{ label: ds.name, data: p, borderColor: ds.color, borderWidth: 2.2, pointRadius: 0 }},
+                {{ label: '200-Tage-Linie', data: s, borderColor: '#38bdf8', borderWidth: 1.8, borderDash: [6, 4], pointRadius: 0 }},
+                {{ label: '50-Wochen-Linie', data: w50, borderColor: '#c084fc', borderWidth: 1.8, pointRadius: 0 }},
+                {{ label: '200-Wochen-Linie (Boden)', data: w200, borderColor: '#22c55e', borderWidth: 1.8, borderDash: [3, 3], pointRadius: 0 }}
             ]
         }},
         options: {{
             responsive: true,
             maintainAspectRatio: false,
-            plugins: {{ legend: {{ labels: {{ color: '#e2e8f0' }} }} }},
+            interaction: {{ mode: 'index', intersect: false }},
+            plugins: {{ legend: {{ labels: {{ color: '#e2e8f0', boxWidth: 14 }} }} }},
             scales: {{
-                x: {{ ticks: {{ color: '#94a3b8', maxTicksLimit: 12 }}, grid: {{ color: '#1e293b' }} }},
-                y: {{ min: yMin, max: yMax, ticks: {{ color: '#94a3b8' }}, grid: {{ color: '#334155' }} }}
+                x: {{ ticks: {{ color: '#94a3b8', maxTicksLimit: 10 }}, grid: {{ color: 'rgba(148,163,184,0.08)' }} }},
+                y: {{ min: yMin, max: yMax, ticks: {{ color: '#94a3b8' }}, grid: {{ color: 'rgba(148,163,184,0.14)' }} }}
             }}
         }}
     }});
 }}
-setRange(365, null);
 
-new Chart(document.getElementById('driverChart'), {{
-    type: 'bar',
-    data: {{
-        labels: {json.dumps([d['label'] for d in top_drivers])},
-        datasets: [{{ label: 'Gewicht (%)', data: {json.dumps([d['pct'] for d in top_drivers])}, backgroundColor: '#38bdf8' }}]
-    }},
-    options: {{
-        indexAxis: 'y',
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {{ legend: {{ display: false }} }},
-        scales: {{
-            x: {{ ticks: {{ color: '#94a3b8' }}, grid: {{ color: '#334155' }} }},
-            y: {{ ticks: {{ color: '#e2e8f0' }}, grid: {{ display: false }} }}
+function setAsset(asset, btn) {{
+    activeAsset = asset;
+    document.querySelectorAll('.asset-btn').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    renderMainChart();
+}}
+
+function setRange(days, btn) {{
+    activeDays = days;
+    document.querySelectorAll('.range-btn').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    renderMainChart();
+}}
+
+function ensureDriverChart() {{
+    if (driverChart) {{ driverChart.resize(); return; }}
+    driverChart = new Chart(document.getElementById('driverChart'), {{
+        type: 'bar',
+        data: {{
+            labels: DRIVER_LABELS,
+            datasets: [{{ label: 'Gewicht (%)', data: DRIVER_DATA, backgroundColor: '#38bdf8', borderRadius: 4 }}]
+        }},
+        options: {{
+            indexAxis: 'y',
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {{ legend: {{ display: false }} }},
+            scales: {{
+                x: {{ ticks: {{ color: '#94a3b8' }}, grid: {{ color: 'rgba(148,163,184,0.14)' }} }},
+                y: {{ ticks: {{ color: '#e2e8f0' }}, grid: {{ display: false }} }}
+            }}
         }}
-    }}
-}});
+    }});
+}}
+
+function switchPage(num) {{
+    document.getElementById('page1').classList.toggle('active', num === 1);
+    document.getElementById('page2').classList.toggle('active', num === 2);
+    document.getElementById('tabBtn1').classList.toggle('active', num === 1);
+    document.getElementById('tabBtn2').classList.toggle('active', num === 2);
+    window.scrollTo({{ top: 0, behavior: 'smooth' }});
+    if (num === 1 && btcChart) btcChart.resize();
+    if (num === 2) setTimeout(ensureDriverChart, 60);
+}}
+
+renderMainChart();
 
 const CURRENT_SCORE = {score};
-const BTC_PRICE = {round(float(latest['BTC_EUR']), 2)};
-const ETH_PRICE = {round(float(latest.get('ETH_EUR', 1)), 2)};
+let BTC_PRICE = {round(float(latest['BTC_EUR']), 2)};
+let ETH_PRICE = {round(float(latest.get('ETH_EUR', 1)), 2)};
 
 function updatePortfolio() {{
     const btc = parseFloat(document.getElementById('myBtc').value) || 0;
@@ -1251,17 +1564,16 @@ function updatePortfolio() {{
     const btcPct = (btcVal / total) * 100;
     const ethPct = (ethVal / total) * 100;
     let rebal = "Gewichtung liegt sauber im 70/30-Zielkorridor.";
-    if (btcPct < 65) rebal = "BTC ist untergewichtet (< 65 %) → Nächsten Sparplan verstärkt in <strong>Bitcoin</strong> lenken.";
-    else if (btcPct > 75) rebal = "BTC ist übergewichtet (> 75 %) → Nächsten Sparplan verstärkt in <strong>Ethereum</strong> lenken (ohne steuerschädlichen Verkauf).";
+    if (btcPct < 65) rebal = "BTC ist untergewichtet (&lt; 65 %) → Nächsten Sparplan verstärkt in <strong>Bitcoin</strong> lenken.";
+    else if (btcPct > 75) rebal = "BTC ist übergewichtet (&gt; 75 %) → Nächsten Sparplan verstärkt in <strong>Ethereum</strong> lenken (ohne steuerschädlichen Verkauf).";
 
     document.getElementById('portfolioResult').innerHTML = `
         <strong>Gesamtwert:</strong> ${{total.toLocaleString('de-DE', {{maximumFractionDigits: 0}})}} €<br>
         <strong>BTC:</strong> ${{btcVal.toLocaleString('de-DE', {{maximumFractionDigits: 0}})}} € (${{btcPct.toFixed(1)}} %) |
         <strong>ETH:</strong> ${{ethVal.toLocaleString('de-DE', {{maximumFractionDigits: 0}})}} € (${{ethPct.toFixed(1)}} %)<br>
-        <span style="color:#38bdf8; font-size:0.84rem;">${{rebal}}</span>
+        <span style="color:#38bdf8; font-size:0.83rem;">${{rebal}}</span>
     `;
 }}
-
 document.getElementById('myBtc').value = localStorage.getItem('dash_myBtc') || '';
 document.getElementById('myEth').value = localStorage.getItem('dash_myEth') || '';
 document.getElementById('myBtc').addEventListener('input', updatePortfolio);
@@ -1284,38 +1596,83 @@ function updateTrancheCalc() {{
         <strong>Pro Tranche:</strong> ${{perTranche.toFixed(0)}} € &rarr;
         <strong>BTC:</strong> ${{btcEur.toFixed(0)}} € (~${{(btcEur / BTC_PRICE).toFixed(5)}} BTC)
         ${{ethShare > 0 ? ` | <strong>ETH:</strong> ${{ethEur.toFixed(0)}} € (~${{(ethEur / ETH_PRICE).toFixed(4)}} ETH)` : ""}}<br>
-        <span style="color:#94a3b8; font-size:0.8rem;">Hinweis: Nach Kauf auf BitBox02 auszahlen und Transaktion für &gt;1 Jahr steuerfreie Haltefrist dokumentieren.</span>
+        <span style="color:#94a3b8; font-size:0.79rem;">Hinweis: Nach Kauf auf BitBox02 auszahlen und Transaktion für &gt;1 Jahr steuerfreie Haltefrist (§ 23 EStG) in Blockpit dokumentieren.</span>
     `;
 }}
 document.getElementById('budgetInput').addEventListener('input', updateTrancheCalc);
 document.getElementById('splitSelect').addEventListener('change', updateTrancheCalc);
 updateTrancheCalc();
+
+// Live-Kurs-Aktualisierung (alle 60 Sekunden im Browser über CoinGecko Public API)
+async function refreshLivePrices() {{
+    try {{
+        const r = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum&vs_currencies=eur');
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d.bitcoin && d.bitcoin.eur) {{
+            BTC_PRICE = d.bitcoin.eur;
+            document.getElementById('liveBtc').textContent = Math.round(BTC_PRICE).toLocaleString('de-DE') + ' €';
+        }}
+        if (d.ethereum && d.ethereum.eur) {{
+            ETH_PRICE = d.ethereum.eur;
+            document.getElementById('liveEth').textContent = Math.round(ETH_PRICE).toLocaleString('de-DE') + ' €';
+        }}
+        const nowT = new Date().toLocaleTimeString('de-DE', {{hour: '2-digit', minute: '2-digit'}});
+        document.getElementById('liveBadge').textContent = 'LIVE ' + nowT;
+        updatePortfolio();
+        updateTrancheCalc();
+    }} catch (e) {{}}
+}}
+refreshLivePrices();
+setInterval(refreshLivePrices, 60000);
+
+// Automatisches komplettes Seiten-Update alle 15 Minuten (holt frischen GitHub-Actions-Stand ab)
+setTimeout(() => {{ location.reload(); }}, 15 * 60 * 1000);
 </script>
 </body>
 </html>
 """
     with open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
-    print(f"Dashboard v7.2 erstellt: {HTML_PATH}")
+    print(f"Premium 2-Seiten Krypto Dashboard v8.2 erstellt: {HTML_PATH}")
 
 
 def main():
-    df = fetch_all_data()
+    df, ohlc = fetch_all_data()
     feat = build_features(df)
     fng = fetch_fear_and_greed()
-    news = fetch_crypto_news()
+    de_news = fetch_rss_list(DE_EXPERT_FEEDS, per_feed=4, max_items=6)
+    intl_news = fetch_rss_list(INTL_RSS_FEEDS, per_feed=3, max_items=6)
     halving = get_halving_cycle_info()
     onchain = fetch_mempool_onchain()
-    funding = fetch_funding_rate()
+    deriv = fetch_derivatives_info()
     dom = fetch_global_crypto_dominance()
+    hash_rib = fetch_hash_ribbons()
     seasonality = calc_monthly_seasonality(df)
     corrs = calc_correlations_90d(df)
-    predictions, top_drivers = train_and_predict(df, feat)
-    score_info = calculate_buy_score(feat.iloc[-1], predictions, fng, funding)
-    eval_res = evaluate_signals(df.iloc[-1], feat.iloc[-1], fng, onchain, funding, dom)
+    eurusd = float(df["EURUSD"].iloc[-1]) if "EURUSD" in df else 1.08
+    power_law = calc_power_law(float(df["BTC_EUR"].iloc[-1]), eurusd)
+    zoom_out = calc_zoom_out_3y(df)
+
+    print("Trainiere 3-fach KI-Ensemble für Bitcoin (BTC) mit Purge-Gap Backtest...")
+    btc_preds, top_drivers = train_and_predict_asset(df, feat, "BTC_EUR", HORIZONS)
+
+    eth_horizons = [h for h in HORIZONS if h[1] in (7, 14, 28, 56, 84)]
+    print("Trainiere 3-fach KI-Ensemble für Ethereum (ETH)...")
+    eth_preds, _ = train_and_predict_asset(df, feat, "ETH_EUR", eth_horizons) if "ETH_EUR" in df else ([], [])
+
+    score_info = calculate_buy_score(feat.iloc[-1], btc_preds, fng, deriv, hash_rib)
+    eth_score_info = calculate_eth_score(feat.iloc[-1], eth_preds, fng)
+    eval_res = evaluate_signals(df.iloc[-1], feat.iloc[-1], fng, onchain, deriv, dom, hash_rib)
+    btc_ext = calc_price_extremes(ohlc["BTC_EUR"]) if "BTC_EUR" in ohlc else []
+    eth_ext = calc_price_extremes(ohlc["ETH_EUR"]) if "ETH_EUR" in ohlc else []
     audit_summary = evaluate_past_logs(float(df["BTC_EUR"].iloc[-1]))
-    save_log(datetime.now().strftime("%Y-%m-%d %H:%M"), df, feat.iloc[-1], score_info[0], predictions)
-    generate_html(df, feat, predictions, top_drivers, corrs, score_info, audit_summary, fng, news, halving, onchain, funding, dom, seasonality, eval_res)
+    save_log(datetime.now().strftime("%Y-%m-%d %H:%M"), df, feat.iloc[-1], score_info[0], btc_preds)
+    generate_html(
+        df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info, eth_score_info,
+        audit_summary, fng, de_news, intl_news, halving, onchain, deriv, dom, hash_rib,
+        seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out
+    )
 
 
 if __name__ == "__main__":
