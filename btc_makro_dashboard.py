@@ -28,6 +28,7 @@ TICKERS = {
     "BTC_USD": "BTC-USD",
     "ETH_EUR": "ETH-EUR",
     "ETH_USD": "ETH-USD",
+    "SOL_EUR": "SOL-EUR",
     "GOLD": "GC=F",
     "SILVER": "SI=F",
     "OIL": "CL=F",
@@ -43,6 +44,7 @@ TICKERS = {
     "STT": "STT",
     "IBIT": "IBIT",
     "FBTC": "FBTC",
+    "BITO": "BITO",
 
     # Großinvestoren, Private Equity & VC
     "BRK": "BRK-B",
@@ -63,14 +65,16 @@ TICKERS = {
     "DBK": "DBK.DE",
     "CBK": "CBK.DE",
 
-    # Zentralbanken, Volatilität, Währungen & Wirtschaftsräume
+    # Zentralbanken, Anleihen, Volatilität, Währungen & Wirtschaftsräume
     "VIX": "^VIX",
     "US10Y": "^TNX",
+    "TLT": "TLT",
     "DXY": "DX-Y.NYB",
     "EURUSD": "EURUSD=X",
     "USDJPY": "USDJPY=X",
     "USDCHF": "USDCHF=X",
     "SP500": "^GSPC",
+    "NASDAQ": "^IXIC",
     "DAX": "^GDAXI",
     "FTSE": "^FTSE",
     "HSI": "^HSI",
@@ -85,10 +89,10 @@ TICKERS = {
 
 ACTOR_GROUPS = {
     "Krypto-Aktien (US Vorlauf)": ["MSTR", "COIN", "MARA", "CLSK"],
-    "Asset Manager & ETFs": ["BLK", "STT", "IBIT", "FBTC"],
+    "Asset Manager & ETFs": ["BLK", "STT", "IBIT", "FBTC", "BITO"],
     "Großinvestoren, PE & VC": ["BRK", "BX", "KKR", "APO", "CG", "SFTBY"],
     "Globale & Euro-Banken": ["JPM", "GS", "MS", "BAC", "C", "UBS", "BK", "DBK", "CBK"],
-    "Wirtschaftsräume (Aktien)": ["SP500", "DAX", "FTSE", "HSI", "NIFTY"],
+    "Wirtschaftsräume (Aktien)": ["SP500", "NASDAQ", "DAX", "FTSE", "HSI", "NIFTY"],
     "Edelmetalle & Rohstoffe": ["GOLD", "SILVER", "OIL"],
     "Marktinfrastruktur & Ratings": ["CME", "MSCI", "SPGI", "MCO"],
 }
@@ -107,14 +111,19 @@ FEATURE_LABELS = {
     "IDX_BANKS": "Globale & Euro-Banken",
     "IDX_REGIONS": "Welt-Aktienmärkte",
     "IDX_METALS": "Gold, Silber & Öl",
+    "NASDAQ_RET_30D": "US Tech-Risikoappetit (Nasdaq 30T)",
     "VIX_LVL": "Wall-Street Angst (VIX)",
     "REAL10Y_CHG_30D": "US-Realzins-Druck (30T)",
     "DXY_RET_30D": "US-Dollar-Index (DXY)",
     "STABLE_CHG_30D": "Stablecoin-Liquidität (30T)",
+    "DEFI_TVL_30D": "Globales DeFi TVL (30T)",
     "NET_LIQ_CHG_30D": "Fed Net Liquidity (30T)",
     "NET_LIQ_LAG_45D": "Fed Net Liquidity (45T Lag)",
     "M2_YOY": "Fed M2-Geldmenge (YoY)",
     "HY_SPREAD": "US Kreditstress (High-Yield)",
+    "NFCI_LVL": "Chicago Fed Finanzstress (NFCI)",
+    "T10Y2Y_LVL": "US-Zinskurve (10J - 2J)",
+    "BREAKEVEN_10Y": "US-Inflationserwartung (10J)",
 }
 
 HORIZONS = [
@@ -133,11 +142,18 @@ HORIZONS = [
 DE_EXPERT_FEEDS = [
     ("Blocktrainer.de", "https://www.blocktrainer.de/feed/"),
     ("BTC-ECHO", "https://www.btc-echo.de/feed/"),
+    ("Bitcoin2Go", "https://www.bitcoin2go.de/feed/"),
 ]
 
 INTL_RSS_FEEDS = [
     ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("Cointelegraph", "https://cointelegraph.com/rss"),
+    ("Bitcoin Magazine", "https://bitcoinmagazine.com/.rss/full/"),
+]
+
+CENTRAL_BANK_FEEDS = [
+    ("US Federal Reserve (Geldpolitik)", "https://www.federalreserve.gov/feeds/press_monetary.xml"),
+    ("EZB Pressemitteilungen", "https://www.ecb.europa.eu/rss/press.html"),
 ]
 
 
@@ -237,6 +253,118 @@ def fetch_hash_ribbons() -> dict:
         return {"status": "n/a", "sma30": None, "sma60": None, "signal": "warn"}
 
 
+def fetch_blockchain_fundamentals() -> dict:
+    """Lädt aktive Bitcoin-Adressen & Miner-Umsatz (90 Tage) über Blockchain.info."""
+    res = {
+        "active_addr_now": None,
+        "active_addr_chg30": None,
+        "miner_rev_mio": None,
+        "miner_rev_chg30": None,
+        "ok": False,
+    }
+    try:
+        req = urllib.request.Request(
+            "https://api.blockchain.info/charts/n-unique-addresses?timespan=90days&format=json",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            vals = json.loads(resp.read().decode("utf-8")).get("values", [])
+        if len(vals) >= 35:
+            s = pd.Series([float(v["y"]) for v in vals])
+            cur7 = float(s.tail(7).mean())
+            prev30 = float(s.iloc[-37:-30].mean())
+            res["active_addr_now"] = round(cur7, 0)
+            res["active_addr_chg30"] = round((cur7 / max(prev30, 1.0) - 1.0) * 100.0, 1)
+            res["ok"] = True
+    except Exception:
+        pass
+
+    try:
+        req = urllib.request.Request(
+            "https://api.blockchain.info/charts/miners-revenue?timespan=90days&format=json",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            vals = json.loads(resp.read().decode("utf-8")).get("values", [])
+        if len(vals) >= 35:
+            s = pd.Series([float(v["y"]) for v in vals])
+            cur7 = float(s.tail(7).mean())
+            prev30 = float(s.iloc[-37:-30].mean())
+            res["miner_rev_mio"] = round(cur7 / 1e6, 2)
+            res["miner_rev_chg30"] = round((cur7 / max(prev30, 1.0) - 1.0) * 100.0, 1)
+            res["ok"] = True
+    except Exception:
+        pass
+    return res
+
+
+def fetch_lightning_stats() -> dict:
+    """Lädt öffentliche Bitcoin Lightning-Network Kapazität & Nodes über Mempool.space."""
+    res = {"btc_capacity": None, "node_count": None, "channel_count": None, "ok": False}
+    try:
+        req = urllib.request.Request(
+            "https://mempool.space/api/v1/lightning/statistics/latest",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=9) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        latest = d.get("latest", d)
+        cap_sat = latest.get("total_capacity")
+        if cap_sat is not None:
+            res["btc_capacity"] = round(float(cap_sat) / 1e8, 0)
+        res["node_count"] = latest.get("node_count")
+        res["channel_count"] = latest.get("channel_count")
+        res["ok"] = res["btc_capacity"] is not None
+    except Exception:
+        pass
+    return res
+
+
+def fetch_defi_tvl(calendar_index: pd.DatetimeIndex) -> tuple:
+    """Lädt globales DeFi TVL (Zeitreihe) & Ethereum TVL über DeFiLlama."""
+    global_series = pd.Series(index=calendar_index, dtype=float)
+    info = {
+        "global_tvl_mrd": None,
+        "global_chg30": None,
+        "eth_tvl_mrd": None,
+        "eth_chg30": None,
+        "ok": False,
+    }
+    try:
+        req = urllib.request.Request("https://api.llama.fi/v2/historicalChainTvl", headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        rows = {}
+        for item in data:
+            ts, tvl = item.get("date"), item.get("tvl")
+            if ts is not None and tvl is not None:
+                rows[pd.to_datetime(int(ts), unit="s").normalize()] = float(tvl)
+        if rows:
+            s = pd.Series(rows).sort_index()
+            global_series = s.reindex(calendar_index).ffill().bfill()
+            cur = float(s.iloc[-1])
+            prev = float(s.iloc[-31]) if len(s) > 31 else cur
+            info["global_tvl_mrd"] = round(cur / 1e9, 2)
+            info["global_chg30"] = round((cur / max(prev, 1.0) - 1.0) * 100.0, 1)
+            info["ok"] = True
+    except Exception:
+        pass
+
+    try:
+        req = urllib.request.Request("https://api.llama.fi/v2/historicalChainTvl/Ethereum", headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if len(data) > 31:
+            cur = float(data[-1]["tvl"])
+            prev = float(data[-31]["tvl"])
+            info["eth_tvl_mrd"] = round(cur / 1e9, 2)
+            info["eth_chg30"] = round((cur / max(prev, 1.0) - 1.0) * 100.0, 1)
+            info["ok"] = True
+    except Exception:
+        pass
+    return global_series, info
+
+
 def fetch_global_crypto_dominance() -> dict:
     url = "https://api.coingecko.com/api/v3/global"
     try:
@@ -255,7 +383,7 @@ def fetch_global_crypto_dominance() -> dict:
 
 
 def fetch_derivatives_info() -> dict:
-    info = {"btc_fr": None, "btc_ann": None, "btc_oi_mrd": None, "source": "n/a"}
+    info = {"btc_fr": None, "btc_ann": None, "btc_oi_mrd": None, "eth_fr": None, "source": "n/a"}
     try:
         req = urllib.request.Request("https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP", headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=8) as resp:
@@ -275,6 +403,14 @@ def fetch_derivatives_info() -> dict:
             info["source"] = "Binance"
         except Exception:
             pass
+
+    try:
+        req = urllib.request.Request("https://www.okx.com/api/v5/public/funding-rate?instId=ETH-USDT-SWAP", headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        info["eth_fr"] = round(float(d["data"][0]["fundingRate"]) * 100.0, 4)
+    except Exception:
+        pass
 
     try:
         req = urllib.request.Request("https://www.okx.com/api/v5/public/open-interest?instType=SWAP&uly=BTC-USDT", headers={"User-Agent": "Mozilla/5.0"})
@@ -331,20 +467,33 @@ def fetch_stablecoin_mcap(calendar_index: pd.DatetimeIndex) -> pd.Series:
 
 
 def fetch_fear_and_greed() -> dict:
-    url = "https://api.alternative.me/fng/?limit=1"
+    """Lädt den Fear & Greed Index inklusive 30-Tage-Historie für Trend-Analyse."""
+    url = "https://api.alternative.me/fng/?limit=30"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        item = data["data"][0]
-        return {"value": int(item["value"]), "label": str(item["value_classification"])}
+            data = json.loads(resp.read().decode("utf-8")).get("data", [])
+        if not data:
+            return {"value": None, "label": "n/a", "avg7": None, "avg30": None, "hist_labels": [], "hist_vals": []}
+        item = data[0]
+        rev = list(reversed(data))
+        vals = [int(x["value"]) for x in rev]
+        labels = [datetime.fromtimestamp(int(x["timestamp"])).strftime("%d.%m.") for x in rev]
+        return {
+            "value": int(item["value"]),
+            "label": str(item["value_classification"]),
+            "avg7": round(float(np.mean(vals[-7:])), 1),
+            "avg30": round(float(np.mean(vals)), 1),
+            "hist_labels": labels,
+            "hist_vals": vals,
+        }
     except Exception:
-        return {"value": None, "label": "n/a"}
+        return {"value": None, "label": "n/a", "avg7": None, "avg30": None, "hist_labels": [], "hist_vals": []}
 
 
 def fetch_rss_list(feed_list: list, per_feed: int = 4, max_items: int = 6) -> list:
-    pos_words = ["surge", "rally", "inflow", "approve", "bull", "gain", "record", "adoption", "cut", "rise", "rekord", "zufluss", "steigt", "chance", "bullisch"]
-    neg_words = ["crash", "drop", "outflow", "fear", "panic", "hack", "ban", "hike", "fall", "plunge", "sell-off", "absturz", "panik", "abfluss", "fällt", "warnung", "krise"]
+    pos_words = ["surge", "rally", "inflow", "approve", "bull", "gain", "record", "adoption", "cut", "rise", "rekord", "zufluss", "steigt", "chance", "bullisch", "senkt"]
+    neg_words = ["crash", "drop", "outflow", "fear", "panic", "hack", "ban", "hike", "fall", "plunge", "sell-off", "absturz", "panik", "abfluss", "fällt", "warnung", "krise", "erhöht"]
     items = []
     for source, url in feed_list:
         try:
@@ -352,9 +501,13 @@ def fetch_rss_list(feed_list: list, per_feed: int = 4, max_items: int = 6) -> li
             with urllib.request.urlopen(req, timeout=9) as resp:
                 xml_data = resp.read()
             root = ET.fromstring(xml_data)
-            for item in root.findall(".//item")[:per_feed]:
-                title = (item.findtext("title") or "").strip()
-                link = (item.findtext("link") or "#").strip()
+            nodes = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
+            for item in nodes[:per_feed]:
+                title = (item.findtext("title") or item.findtext("{http://www.w3.org/2005/Atom}title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                if not link:
+                    link_el = item.find("{http://www.w3.org/2005/Atom}link")
+                    link = link_el.attrib.get("href", "#") if link_el is not None else "#"
                 if not title:
                     continue
                 t_low = title.lower()
@@ -370,7 +523,6 @@ def fetch_rss_list(feed_list: list, per_feed: int = 4, max_items: int = 6) -> li
         except Exception as e:
             print(f"Hinweis RSS ({source}): {e}")
     return items[:max_items]
-
 
 
 MACRO_EVENTS = [
@@ -518,24 +670,51 @@ def fetch_all_data():
             })
 
     print(f"{len(close_dict)}/{len(TICKERS)} Marktquellen erfolgreich geladen.")
-    print("Lade amtliche Fed-Daten (Net Liquidity WALCL/TGA/RRP, Realzins DFII10, M2, Leitzins, High-Yield)...")
-    df["FRED_M2"] = fetch_fred_series("M2SL", df.index)
-    df["FRED_DFF"] = fetch_fred_series("DFF", df.index)
-    df["FRED_T10Y2Y"] = fetch_fred_series("T10Y2Y", df.index)
-    df["FRED_HY"] = fetch_fred_series("BAMLH0A0HYM2", df.index)
-    df["FRED_REAL10Y"] = fetch_fred_series("DFII10", df.index)
+    print("Lade amtliche Fed-Daten (Net Liquidity, Realzins, M2, Zinskurve, NFCI, Inflationserwartung, SOFR)...")
+    fred_ids = {
+        "FRED_M2": "M2SL",
+        "FRED_DFF": "DFF",
+        "FRED_T10Y2Y": "T10Y2Y",
+        "FRED_HY": "BAMLH0A0HYM2",
+        "FRED_REAL10Y": "DFII10",
+        "FRED_T10YIE": "T10YIE",
+        "FRED_NFCI": "NFCI",
+        "FRED_SOFR": "SOFR",
+        "FRED_WALCL": "WALCL",
+        "FRED_TGA": "WTREGEN",
+        "FRED_RRP": "RRPONTSYD",
+    }
+    fred_results = {}
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futs = {ex.submit(fetch_fred_series, sid, df.index): col for col, sid in fred_ids.items()}
+        for fut in as_completed(futs):
+            fred_results[futs[fut]] = fut.result()
 
-    walcl = fetch_fred_series("WALCL", df.index)
-    tga = fetch_fred_series("WTREGEN", df.index)
-    rrp = fetch_fred_series("RRPONTSYD", df.index) * 1000.0
+    for col in ("FRED_M2", "FRED_DFF", "FRED_T10Y2Y", "FRED_HY", "FRED_REAL10Y", "FRED_T10YIE", "FRED_NFCI", "FRED_SOFR"):
+        df[col] = fred_results[col]
+
+    walcl = fred_results["FRED_WALCL"]
+    tga = fred_results["FRED_TGA"]
+    rrp = fred_results["FRED_RRP"] * 1000.0
     if walcl.notna().sum() > 100:
         df["FED_NET_LIQ"] = (walcl - tga.fillna(0) - rrp.fillna(0)) / 1e6
     else:
         df["FED_NET_LIQ"] = np.nan
 
-    print("Lade Stablecoin-Liquiditätsdaten (Tether/Circle via DeFiLlama)...")
+    print("Lade Stablecoin- & DeFi-TVL-Liquiditätsdaten (DeFiLlama)...")
     df["STABLE_USD"] = fetch_stablecoin_mcap(df.index)
-    return df, ohlc
+    defi_series, defi_info = fetch_defi_tvl(df.index)
+    df["DEFI_TVL"] = defi_series
+
+    health = {
+        "yahoo_loaded": len(close_dict),
+        "yahoo_total": len(TICKERS),
+        "fred_ok": sum(1 for k, s in fred_results.items() if s.notna().sum() > 20),
+        "fred_total": len(fred_ids),
+        "stable_ok": bool(df["STABLE_USD"].notna().sum() > 20),
+        "defi_ok": defi_info["ok"],
+    }
+    return df, ohlc, defi_info, health
 
 
 def calc_price_extremes(ohlc_df: pd.DataFrame) -> list:
@@ -617,6 +796,7 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     feat["IDX_REGIONS"] = group_return_30d(df, ACTOR_GROUPS["Wirtschaftsräume (Aktien)"])
     feat["IDX_METALS"] = group_return_30d(df, ACTOR_GROUPS["Edelmetalle & Rohstoffe"])
     feat["IDX_INFRA"] = group_return_30d(df, ACTOR_GROUPS["Marktinfrastruktur & Ratings"])
+    feat["NASDAQ_RET_30D"] = df["NASDAQ"].pct_change(30).fillna(0.0) * 100.0 if "NASDAQ" in df else 0.0
 
     feat["VIX_LVL"] = df["VIX"].fillna(18.0) if "VIX" in df else 18.0
     feat["REAL10Y_CHG_30D"] = df["FRED_REAL10Y"].diff(30).fillna(0.0) if "FRED_REAL10Y" in df else 0.0
@@ -624,6 +804,10 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     feat["STABLE_CHG_30D"] = (
         df["STABLE_USD"].pct_change(30).fillna(0.0) * 100.0
         if "STABLE_USD" in df and df["STABLE_USD"].notna().sum() > 40 else 0.0
+    )
+    feat["DEFI_TVL_30D"] = (
+        df["DEFI_TVL"].pct_change(30).fillna(0.0) * 100.0
+        if "DEFI_TVL" in df and df["DEFI_TVL"].notna().sum() > 40 else 0.0
     )
     feat["NET_LIQ_CHG_30D"] = (
         df["FED_NET_LIQ"].pct_change(30).fillna(0.0) * 100.0
@@ -635,6 +819,9 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
         if "FRED_M2" in df and df["FRED_M2"].notna().sum() > 370 else 0.0
     )
     feat["HY_SPREAD"] = df["FRED_HY"].fillna(4.0) if "FRED_HY" in df else 4.0
+    feat["NFCI_LVL"] = df["FRED_NFCI"].fillna(0.0) if "FRED_NFCI" in df else 0.0
+    feat["T10Y2Y_LVL"] = df["FRED_T10Y2Y"].fillna(0.2) if "FRED_T10Y2Y" in df else 0.2
+    feat["BREAKEVEN_10Y"] = df["FRED_T10YIE"].fillna(2.3) if "FRED_T10YIE" in df else 2.3
     return feat
 
 
@@ -650,11 +837,11 @@ def _ridge_fit_predict(X_tr: np.ndarray, y_tr: np.ndarray, X_te: np.ndarray, alp
 
 
 def train_and_predict_asset(df: pd.DataFrame, feat: pd.DataFrame, target_col: str, horizons_list: list):
-    """3-fach KI-Ensemble mit sauberem Purge-Gap im Backtest (kein Data-Leakage)."""
+    """3-fach KI-Ensemble mit sauberem Purge-Gap im Backtest und Modell-Konsens-Analyse."""
     df_t = df.tail(1095)
     feat_t = feat.tail(1095)
     feature_cols = list(FEATURE_LABELS.keys())
-    clean_X = feat_t[feature_cols].replace([np.inf, -np.inf], np.nan).ffill().bfill()
+    clean_X = feat_t[feature_cols].replace([np.inf, -np.inf], np.nan).ffill().bfill().fillna(0.0)
     latest_X = clean_X.iloc[[-1]]
     current_price = float(df_t[target_col].iloc[-1])
 
@@ -667,8 +854,8 @@ def train_and_predict_asset(df: pd.DataFrame, feat: pd.DataFrame, target_col: st
 
         if len(train_df) < 140:
             pred_pct, p25, p75, prob_up, bt_acc = 0.0, 0.0, 0.0, 50.0, None
+            rf_p, gb_p, et_p, consensus = 0.0, 0.0, 0.0, 50.0
         elif HAS_SKLEARN:
-            # Purge-Gap von `days` verhindert Überlappung von Trainings- und Test-Zielzeiträumen
             test_len = 100
             split_idx = max(80, len(train_df) - test_len)
             purge_end = max(60, split_idx - days)
@@ -693,16 +880,25 @@ def train_and_predict_asset(df: pd.DataFrame, feat: pd.DataFrame, target_col: st
             rf_trees = np.array([t.predict(latest_X.values)[0] for t in rf.estimators_])
             et_trees = np.array([t.predict(latest_X.values)[0] for t in et.estimators_])
             all_trees = np.concatenate([rf_trees, et_trees])
-            gb_pred = float(gb.predict(latest_X)[0])
+            rf_p = float(np.mean(rf_trees))
+            gb_p = float(gb.predict(latest_X)[0])
+            et_p = float(np.mean(et_trees))
 
-            pred_pct = 0.35 * float(np.mean(rf_trees)) + 0.35 * gb_pred + 0.30 * float(np.mean(et_trees))
+            pred_pct = 0.35 * rf_p + 0.35 * gb_p + 0.30 * et_p
             p25 = float(np.percentile(all_trees, 25))
             p75 = float(np.percentile(all_trees, 75))
             prob_up = float(np.mean(all_trees > 0) * 100.0)
 
+            # Modell-Konsens: Richtungsübereinstimmung + geringe Streuung zwischen RF, GBR, ET
+            signs = [1 if x >= 0 else -1 for x in (rf_p, gb_p, et_p)]
+            same_dir = 100.0 if abs(sum(signs)) == 3 else 55.0
+            spread = float(np.std([rf_p, gb_p, et_p]))
+            spread_penalty = min(40.0, spread * 3.0)
+            consensus = float(np.clip(same_dir - spread_penalty, 15.0, 98.0))
+
             if days == 28:
                 comb_imp = (rf.feature_importances_ + gb.feature_importances_ + et.feature_importances_) / 3.0
-                imps = sorted(zip(feature_cols, comb_imp), key=lambda x: x[1], reverse=True)[:7]
+                imps = sorted(zip(feature_cols, comb_imp), key=lambda x: x[1], reverse=True)[:8]
                 top_drivers = [{"label": FEATURE_LABELS[k], "pct": round(float(v) * 100.0, 1)} for k, v in imps]
         else:
             test_len = 100
@@ -713,12 +909,14 @@ def train_and_predict_asset(df: pd.DataFrame, feat: pd.DataFrame, target_col: st
             bt_acc = round(float(np.mean((bt_preds > 0) == (bt_te["TARGET"].values > 0)) * 100.0), 0)
             full_pred, weights = _ridge_fit_predict(train_df[feature_cols].values, train_df["TARGET"].values, latest_X[feature_cols].values)
             pred_pct = float(np.clip(full_pred[0], -50.0, 80.0))
+            rf_p, gb_p, et_p = pred_pct, pred_pct, pred_pct
             resid_std = float(np.std(bt_te["TARGET"].values - bt_preds))
             p25, p75 = pred_pct - 0.67 * resid_std, pred_pct + 0.67 * resid_std
             prob_up = float(np.clip(50.0 + (pred_pct / max(resid_std, 1.0)) * 25.0, 5.0, 95.0))
+            consensus = 65.0
             if days == 28:
                 w_norm = weights / max(weights.sum(), 1e-9)
-                imps = sorted(zip(feature_cols, w_norm), key=lambda x: x[1], reverse=True)[:7]
+                imps = sorted(zip(feature_cols, w_norm), key=lambda x: x[1], reverse=True)[:8]
                 top_drivers = [{"label": FEATURE_LABELS[k], "pct": round(float(v) * 100.0, 1)} for k, v in imps]
 
         predictions.append({
@@ -727,9 +925,129 @@ def train_and_predict_asset(df: pd.DataFrame, feat: pd.DataFrame, target_col: st
             "pred_price_eur": round(current_price * (1.0 + pred_pct / 100.0), 0),
             "low_eur": round(current_price * (1.0 + p25 / 100.0), 0),
             "high_eur": round(current_price * (1.0 + p75 / 100.0), 0),
-            "prob_up": round(prob_up, 1), "bt_acc": bt_acc, "risk_note": risk_note,
+            "prob_up": round(prob_up, 1),
+            "bt_acc": bt_acc,
+            "risk_note": risk_note,
+            "rf_pct": round(rf_p, 2),
+            "gb_pct": round(gb_p, 2),
+            "et_pct": round(et_p, 2),
+            "consensus": round(consensus, 0),
         })
     return predictions, top_drivers
+
+
+def classify_market_regime(f_latest: pd.Series, latest: pd.Series, fng: dict, btc_preds: list, defi_info: dict) -> dict:
+    """Intelligenter Marktregime-Klassifikator für Seite 3 (Klartext-Diagnose)."""
+    mayer = float(f_latest.get("MAYER_MULTIPLE", 1.0))
+    rsi = float(f_latest.get("RSI_14", 50.0))
+    nl30 = float(f_latest.get("NET_LIQ_CHG_30D", 0.0))
+    nfci = float(latest.get("FRED_NFCI", 0.0)) if pd.notna(latest.get("FRED_NFCI", np.nan)) else 0.0
+    hy = float(latest.get("FRED_HY", 4.0)) if pd.notna(latest.get("FRED_HY", np.nan)) else 4.0
+    fng_v = fng.get("value") if fng.get("value") is not None else 50
+    p4w = next((p for p in btc_preds if p["days"] == 28), None)
+    consensus_4w = p4w["consensus"] if p4w else 60.0
+
+    if mayer >= 1.45 and (rsi >= 68 or fng_v >= 72):
+        regime = "Später Bullenmarkt / Euphorie-Phase"
+        color = "#ef4444"
+        summary = (
+            "Bitcoin handelt weit über seinem 200-Tage-Durchschnitt bei sehr optimistischer Marktstimmung. "
+            "Historisch nehmen in dieser Phase scharfe Zwischenkorrekturen und Hebel-Liquidationen deutlich zu."
+        )
+        focus = "Risikomanagement, Gewinn- und Volatilitätsbewusstsein sowie Beobachtung von Funding Rates & RSI."
+    elif (nfci > 0.25 or hy > 5.0) and nl30 < -1.0:
+        regime = "Makro-Stress / Risikoaverses Umfeld"
+        color = "#f97316"
+        summary = (
+            "Die Finanzierungsbedingungen (NFCI / High-Yield-Spreads) sind angespannt und die Fed-Liquidität schrumpft. "
+            "Krypto reagiert in solchen Phasen kurzfristig stark korreliert zu Tech-Aktien und US-Realzinsen."
+        )
+        focus = "Liquiditätsentwicklung (Fed Net Liquidity), US-Zinskurve und Kreditspreads eng im Blick behalten."
+    elif mayer <= 0.88 and (rsi <= 42 or fng_v <= 32):
+        regime = "Akkumulations- & Bodenbildungsphase"
+        color = "#22c55e"
+        summary = (
+            "Bewertung und Marktstimmung liegen deutlich unter dem historischen Mittelwert. "
+            "In der Vergangenheit gingen solche Phasen oft einer nachhaltigen Bodenbildung und langfristigen Erholungen voraus."
+        )
+        focus = "Langfrist-Indikatoren (200-Wochen-Linie, Power-Law, Hash Ribbons) und ruhige Zeithorizonte."
+    elif mayer >= 0.98 and nl30 >= 0.0 and nfci <= 0.1:
+        regime = "Konstruktiver Aufwärtstrend / Liquiditäts-Expansion"
+        color = "#38bdf8"
+        summary = (
+            "Trendstruktur, Makro-Liquidität und Finanzierungsbedingungen wirken insgesamt unterstützend, "
+            "ohne dass bereits extreme Blasen-Signale sichtbar sind."
+        )
+        focus = "Trendfolge-Marken (50W- & 200T-Linie), DeFi-Kapitalflüsse und ETF-Dynamik."
+    else:
+        regime = "Übergangs- & Konsolidierungsphase"
+        color = "#eab308"
+        summary = (
+            "Der Markt befindet sich in einer Abwartephase mit gemischten Signalen aus Technik und Makroökonomie. "
+            "Richtungsentscheidungen werden häufig durch anstehende Inflations- oder Notenbanktermine ausgelöst."
+        )
+        focus = "Bollinger-Squeeze (Ausbruch-Radar), Makro-Kalender und Modell-Konsens beobachten."
+
+    defi_note = ""
+    if defi_info.get("global_chg30") is not None:
+        dc = defi_info["global_chg30"]
+        defi_note = (
+            f"Das globale DeFi-Ökosystem zeigt über 30 Tage eine Kapitalbewegung von {fmt_de_signed(dc, 1, ' %')} "
+            f"(aktuell {fmt_de(defi_info['global_tvl_mrd'], 1, ' Mrd. $')} TVL)."
+        )
+
+    return {
+        "regime": regime,
+        "color": color,
+        "summary": summary,
+        "focus": focus,
+        "consensus_4w": int(consensus_4w),
+        "defi_note": defi_note,
+    }
+
+
+def build_future_scenarios(latest: pd.Series, f_latest: pd.Series, power_law: dict) -> list:
+    """Berechnet 3 datenbasierte 12-Monats-Szenarien (Bär / Basis / Bulle) für BTC & ETH."""
+    btc = float(latest["BTC_EUR"])
+    eth = float(latest.get("ETH_EUR", 0.0))
+    fair_btc = float(power_law["fair_eur"])
+    vol = float(f_latest.get("VOL_30D", 55.0))
+    vol_factor = float(np.clip(vol / 100.0, 0.30, 0.85))
+
+    bear_btc = round(min(btc * (1.0 - 0.55 * vol_factor), power_law["support_eur"] * 1.15), 0)
+    base_btc = round(0.55 * btc * 1.15 + 0.45 * fair_btc, 0)
+    bull_btc = round(max(btc * (1.0 + 0.95 * vol_factor), fair_btc * 1.55), 0)
+
+    bear_eth = round(eth * (bear_btc / max(btc, 1.0)) * 0.92, 0) if eth > 0 else 0
+    base_eth = round(eth * (base_btc / max(btc, 1.0)) * 1.03, 0) if eth > 0 else 0
+    bull_eth = round(eth * (bull_btc / max(btc, 1.0)) * 1.15, 0) if eth > 0 else 0
+
+    return [
+        {
+            "name": "Defensiv / Bären-Szenario",
+            "color": "#ef4444",
+            "btc": bear_btc,
+            "btc_pct": round((bear_btc / btc - 1.0) * 100.0, 1),
+            "eth": bear_eth,
+            "triggers": "Steigende US-Realzinsen (>2,5 %), schrumpfende Fed-Liquidität, Kreditstress (High-Yield >5,5 %) oder globale Rezession.",
+        },
+        {
+            "name": "Basis- / Trend-Szenario",
+            "color": "#38bdf8",
+            "btc": base_btc,
+            "btc_pct": round((base_btc / btc - 1.0) * 100.0, 1),
+            "eth": base_eth,
+            "triggers": "Stabile Geldpolitik, schrittweise Annäherung an den Power-Law Fair Value, konstante ETF- & Stablecoin-Nachfrage.",
+        },
+        {
+            "name": "Expansions- / Bullen-Szenario",
+            "color": "#22c55e",
+            "btc": bull_btc,
+            "btc_pct": round((bull_btc / btc - 1.0) * 100.0, 1),
+            "eth": bull_eth,
+            "triggers": "Zinssenkungszyklus, wachsende globale M2-Geldmenge & Net Liquidity, starke ETF-Zuflüsse und steigendes DeFi-TVL.",
+        },
+    ]
 
 
 def calculate_buy_score(feat_latest: pd.Series, predictions: list, fng: dict, deriv: dict, hash_rib: dict):
@@ -775,6 +1093,9 @@ def calculate_buy_score(feat_latest: pd.Series, predictions: list, fng: dict, de
 
     if float(feat_latest["STABLE_CHG_30D"]) > 2.0: score += 4
     elif float(feat_latest["STABLE_CHG_30D"]) < -2.0: score -= 4
+
+    if float(feat_latest.get("NFCI_LVL", 0.0)) < -0.2: score += 3
+    elif float(feat_latest.get("NFCI_LVL", 0.0)) > 0.3: score -= 4
 
     mid_probs = [p["prob_up"] for p in predictions if p["days"] >= 28]
     avg_mid_prob = np.mean(mid_probs) if mid_probs else 50.0
@@ -824,7 +1145,7 @@ def calculate_eth_score(feat_latest: pd.Series, eth_preds: list, fng: dict):
     return score, "ÜBERHITZT", "#ef4444"
 
 
-def evaluate_signals(latest: pd.Series, f_latest: pd.Series, fng: dict, onchain: dict, deriv: dict, dom: dict, hash_rib: dict) -> dict:
+def evaluate_signals(latest: pd.Series, f_latest: pd.Series, fng: dict, onchain: dict, deriv: dict, dom: dict, hash_rib: dict, defi_info: dict) -> dict:
     sigs, good_list, bad_list = {}, [], []
 
     def add(key, status, badge, text):
@@ -885,11 +1206,37 @@ def evaluate_signals(latest: pd.Series, f_latest: pd.Series, fng: dict, onchain:
     elif bb > 35.0: add("bb", "warn", "HOHE VOLA", f"Bollinger-Breite weit ({fmt_de(bb, 1, ' %')}) – starke Schwankungen.")
     else: add("bb", "good", "NORMALE VOLA", f"Bollinger-Breite ({fmt_de(bb, 1, ' %')}) im gesunden Bereich.")
 
+    # Zusätzliche Signale aus neuen Quellen (NFCI & DeFi TVL)
+    nfci = float(latest.get("FRED_NFCI", np.nan))
+    if pd.notna(nfci):
+        if nfci < -0.20:
+            add("nfci", "good", "LOCKERE FINANZBEDINGUNGEN", f"Chicago Fed NFCI ({fmt_de(nfci, 2)}) signalisiert reichlich Kapital im Finanzsystem.")
+        elif nfci > 0.25:
+            add("nfci", "bad", "ANGESPANNTE FINANZMÄRKTE", f"Chicago Fed NFCI ({fmt_de(nfci, 2)}) zeigt erhöhten Liquiditätsstress.")
+        else:
+            add("nfci", "warn", "NORMAL", f"Chicago Fed NFCI ({fmt_de(nfci, 2)}) im ausgeglichenen Bereich.")
+    else:
+        add("nfci", "warn", "KEINE DATEN", "NFCI aktuell nicht abrufbar.")
+
+    if defi_info.get("global_chg30") is not None:
+        dc = defi_info["global_chg30"]
+        if dc >= 5.0:
+            add("defi", "good", "KAPITALZUFLUSS", f"Globales DeFi TVL steigt um {fmt_de_signed(dc, 1, ' %')} (30T) – steigende On-Chain-Aktivität.")
+        elif dc <= -8.0:
+            add("defi", "bad", "KAPITALABFLUSS", f"Globales DeFi TVL fällt um {fmt_de_signed(dc, 1, ' %')} (30T) – Risikoabbau im Ökosystem.")
+        else:
+            add("defi", "warn", "STABIL", f"Globales DeFi TVL ({fmt_de_signed(dc, 1, ' %')} / 30T) seitwärts.")
+    else:
+        add("defi", "warn", "KEINE DATEN", "DeFiLlama TVL aktuell nicht abrufbar.")
+
     return {"cards": sigs, "good": good_list, "bad": bad_list}
 
 
 def calc_monthly_seasonality(df: pd.DataFrame) -> list:
-    monthly = df["BTC_EUR"].resample("ME").last().pct_change() * 100.0
+    try:
+        monthly = df["BTC_EUR"].resample("ME").last().pct_change() * 100.0
+    except ValueError:
+        monthly = df["BTC_EUR"].resample("M").last().pct_change() * 100.0
     names = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
     cur_month = datetime.now().month
     out = []
@@ -902,8 +1249,10 @@ def calc_monthly_seasonality(df: pd.DataFrame) -> list:
 def calc_correlations_90d(df: pd.DataFrame) -> list:
     pairs = [
         ("Ethereum (ETH)", "ETH_EUR"),
+        ("Solana (SOL)", "SOL_EUR"),
         ("Strategy (MSTR)", "MSTR"),
         ("BlackRock ETF (IBIT)", "IBIT"),
+        ("Nasdaq Composite", "NASDAQ"),
         ("S&P 500 (US-Aktien)", "SP500"),
         ("Gold (COMEX)", "GOLD"),
         ("US-Dollar (DXY)", "DXY"),
@@ -1008,7 +1357,90 @@ def _news_list_html(items: list, empty_msg: str) -> str:
     )
 
 
-def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info, eth_score_info, audit_summary, fng, de_news, intl_news, halving, onchain, deriv, dom, hash_rib, seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out, macro_events):
+def build_glossary_items(latest: pd.Series, f_latest: pd.Series, fng: dict, deriv: dict, defi_info: dict, lightning: dict) -> list:
+    """Erstellt ein dynamisches, durchsuchbares Erklär-Glossar mit aktuellen Live-Werten."""
+    return [
+        (
+            "Mayer Multiple",
+            f"{fmt_de(f_latest['MAYER_MULTIPLE'], 2)}x",
+            "Verhältnis aus aktuellem Bitcoin-Kurs und der 200-Tage-Durchschnittslinie.",
+            "Unter 0,90x gilt historisch als niedrig bewertet; über 1,40x–2,00x als stark überhitzt.",
+        ),
+        (
+            "Wilder-RSI (14 Tage)",
+            fmt_de(f_latest["RSI_14"], 1),
+            "Relative-Stärke-Index nach Welles Wilder (identisch zu TradingView) zur Messung von Kursdynamik.",
+            "Unter 30 = überverkauft (oft Erschöpfung der Verkäufer); über 70 = überkauft (Rücksetzer-Risiko).",
+        ),
+        (
+            "Fed Net Liquidity",
+            fmt_de(latest.get("FED_NET_LIQ", np.nan), 2, " Bio. $"),
+            "Tatsächlich verfügbare US-Notenbank-Liquidität: Fed-Bilanz (WALCL) minus Staatskonto (TGA) minus Reverse Repo (RRP).",
+            "Steigende Net Liquidity wirkt historisch mit ca. 30–60 Tagen Verzögerung als Rückenwind für Risiko-Assets.",
+        ),
+        (
+            "Chicago Fed NFCI (Finanzstress)",
+            fmt_de(latest.get("FRED_NFCI", np.nan), 2),
+            "Wöchentlicher Gesamtindex der Federal Reserve Chicago aus über 100 Geld-, Kredit- und Aktienmarkt-Indikatoren.",
+            "Werte unter 0 bedeuten lockere Finanzbedingungen (gut); Werte über 0 signalisieren zunehmenden Markt-Stress.",
+        ),
+        (
+            "US-Zinskurve (10J − 2J / T10Y2Y)",
+            fmt_de_signed(latest.get("FRED_T10Y2Y", np.nan), 2, " %"),
+            "Renditedifferenz zwischen 10-jährigen und 2-jährigen US-Staatsanleihen.",
+            "Negative Werte (Inversion) warnen historisch vor Konjunkturabkühlung; eine anschließende Normalisierung geht oft mit Zinssenkungen einher.",
+        ),
+        (
+            "10J Breakeven Inflation (T10YIE)",
+            fmt_de(latest.get("FRED_T10YIE", np.nan), 2, " %"),
+            "Vom Anleihemarkt eingepreiste durchschnittliche US-Inflationserwartung für die nächsten 10 Jahre.",
+            "Werte um 2,0–2,3 % gelten als im Fed-Zielbereich; stark steigende Werte können Zinsdruck auslösen.",
+        ),
+        (
+            "Bollinger-Squeeze (BB-Breite)",
+            fmt_de(f_latest["BB_WIDTH"], 1, " %"),
+            "Misst die prozentuale Breite der 20-Tage-Bollinger-Bänder (Schwankungsbreite / Volatilität).",
+            "Sehr enge Bänder (< 12 %) zeigen eine „aufgeladene Feder“ an – kurz darauf folgt oft eine kräftige Ausbruchsbewegung.",
+        ),
+        (
+            "Hash Ribbons (Miner-Gesundheit)",
+            "30T vs. 60T Hashrate",
+            "Vergleicht den 30-Tage- mit dem 60-Tage-Trend der Bitcoin-Rechenleistung (Hashrate).",
+            "Fällt die 30T- unter die 60T-Linie, stehen Miner unter Druck (Kapitulation). Das erneute Kreuzen nach oben gilt historisch als starkes Erholungssignal.",
+        ),
+        (
+            "Funding Rate (Perpetual Futures)",
+            fmt_de_signed(deriv.get("btc_fr"), 4, " %"),
+            "Regelmäßige Ausgleichszahlung zwischen gehebelten Long- und Short-Tradern an Terminbörsen (alle 8 Stunden).",
+            "Sehr hohe positive Werte (> 0,035 %) deuten auf Überhebelung (Long-Squeeze-Risiko) hin; negative Werte zeigen bereinigte oder pessimistische Märkte.",
+        ),
+        (
+            "DeFi TVL (Total Value Locked)",
+            fmt_de(defi_info.get("global_tvl_mrd"), 1, " Mrd. $"),
+            "Gesamtwert aller in dezentralen Finanzprotokollen (DeFi) hinterlegten Kapitalwerte laut DeFiLlama.",
+            "Steigendes TVL signalisiert wachsendes Vertrauen und realen Kapitalzufluss in das Krypto-Ökosystem (insbesondere Ethereum).",
+        ),
+        (
+            "Lightning Network Kapazität",
+            fmt_de(lightning.get("btc_capacity"), 0, " BTC"),
+            "Öffentlich sichtbare Bitcoin-Menge in Zahlungskanälen des Layer-2-Lightning-Netzwerks (Mempool.space).",
+            "Indikator für die langfristige Nutzung von Bitcoin als schnelles, günstiges Zahlungsnetzwerk neben der Wertspeicher-Funktion.",
+        ),
+        (
+            "3-fach KI-Ensemble & Purge-Gap Backtest",
+            "RF + GBR + ExtraTrees",
+            "Kombiniert 3 verschiedene Machine-Learning-Verfahren (Random Forest, Gradient Boosting, ExtraTrees) über 26 Makro- & Markt-Merkmale.",
+            "Der Purge-Gap lässt zwischen Trainings- und Testzeitraum eine Lücke in Länge des Prognosehorizonts, damit kein Datenleck (Data Leakage) die Trefferquote künstlich schönt.",
+        ),
+    ]
+
+
+def generate_html(
+    df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info, eth_score_info,
+    audit_summary, fng, de_news, intl_news, cb_news, halving, onchain, deriv, dom,
+    hash_rib, seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out,
+    macro_events, bc_fund, lightning, defi_info, regime, scenarios, health
+):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M Uhr")
     score, status, color, advice = score_info
     eth_score, eth_status, eth_color = eth_score_info
@@ -1037,10 +1469,10 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
 
     actor_cards_data = [
         ("Krypto-Aktien (US Vorlauf)", "Strategy (MSTR), Coinbase, Marathon, CleanSpark", f_latest["IDX_CRYPTO_EQ"]),
-        ("Asset Manager & ETFs", "BlackRock, State Street, IBIT, FBTC", f_latest["IDX_ASSET_MGR"]),
+        ("Asset Manager & ETFs", "BlackRock, State Street, IBIT, FBTC, BITO", f_latest["IDX_ASSET_MGR"]),
         ("Großinvestoren, PE & VC", "Buffett, Blackstone, KKR, Apollo, Carlyle, SoftBank", f_latest["IDX_PE_VC"]),
         ("Globale & Euro-Banken", "JPM, GS, MS, BofA, Citi, UBS, BNY, DB, Commerzbank", f_latest["IDX_BANKS"]),
-        ("Wirtschaftsräume", "USA (S&P), EU (DAX), UK (FTSE), China (HSI), Indien", f_latest["IDX_REGIONS"]),
+        ("Wirtschaftsräume", "USA (S&P, Nasdaq), EU (DAX), UK (FTSE), China, Indien", f_latest["IDX_REGIONS"]),
         ("Edelmetalle & Rohstoffe", "Gold, Silber (LBMA/COMEX) & Öl", f_latest["IDX_METALS"]),
         ("Infrastruktur & Ratings", "CME/COMEX, MSCI, S&P Global, Moody's", f_latest["IDX_INFRA"]),
     ]
@@ -1066,6 +1498,22 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
             )
         return "".join(rows_out)
 
+    # Seite 3: KI-Ensemble-Transparenz (Einzelmodelle für Schlüsselhorizonte)
+    key_horizons = [p for p in btc_preds if p["days"] in (7, 14, 28, 56, 84)]
+    ensemble_rows_html = "".join(
+        f"<tr>"
+        f"<td><strong>{p['label']}</strong></td>"
+        f"<td class='num' style='color:{'#4ade80' if p['rf_pct'] >= 0 else '#f87171'};'>{fmt_de_signed(p['rf_pct'], 1, ' %')}</td>"
+        f"<td class='num' style='color:{'#4ade80' if p['gb_pct'] >= 0 else '#f87171'};'>{fmt_de_signed(p['gb_pct'], 1, ' %')}</td>"
+        f"<td class='num' style='color:{'#4ade80' if p['et_pct'] >= 0 else '#f87171'};'>{fmt_de_signed(p['et_pct'], 1, ' %')}</td>"
+        f"<td class='num'><strong>{fmt_de_signed(p['pred_pct'], 1, ' %')}</strong></td>"
+        f"<td><span style='display:inline-block; padding:2px 8px; border-radius:99px; font-size:0.74rem; font-weight:700; "
+        f"background:{'#22c55e22' if p['consensus'] >= 75 else ('#eab30822' if p['consensus'] >= 50 else '#ef444422')}; "
+        f"color:{'#4ade80' if p['consensus'] >= 75 else ('#fde047' if p['consensus'] >= 50 else '#f87171')};'>{int(p['consensus'])} % Einigkeit</span></td>"
+        f"</tr>"
+        for p in key_horizons
+    )
+
     corr_rows_html = "".join(
         f"<tr><td>{c['label']}</td>"
         f"<td class='num' style='font-weight:700; color:{'#22c55e' if c['corr'] > 0.3 else ('#ef4444' if c['corr'] < -0.3 else '#eab308')};'>{fmt_de_signed(c['corr'], 2)}</td>"
@@ -1088,6 +1536,50 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
         for z in zoom_out
     )
 
+    scenario_cards_html = "".join(
+        f"<div style='background:rgba(15,23,42,0.78); padding:14px; border-radius:12px; border-top:4px solid {s['color']};'>"
+        f"<div style='font-size:0.86rem; font-weight:800; color:{s['color']}; margin-bottom:6px;'>{s['name']}</div>"
+        f"<div class='num' style='font-size:1.18rem; font-weight:800;'>BTC: {fmt_de(s['btc'], 0, ' €')} <span style='font-size:0.8rem; color:{s['color']};'>({fmt_de_signed(s['btc_pct'], 1, ' %')})</span></div>"
+        f"<div class='num' style='font-size:0.88rem; color:#38bdf8; margin-top:2px;'>ETH: {fmt_de(s['eth'], 0, ' €')}</div>"
+        f"<div style='font-size:0.78rem; color:#cbd5e1; margin-top:8px; line-height:1.45;'><strong>Mögliche Auslöser:</strong> {s['triggers']}</div>"
+        f"</div>"
+        for s in scenarios
+    )
+
+    glossary_items = build_glossary_items(latest, f_latest, fng, deriv, defi_info, lightning)
+    glossary_html = "".join(
+        f"<div class='glossary-item' data-search='{(title + ' ' + desc + ' ' + read).lower()}' "
+        f"style='background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.15); border-radius:12px; padding:13px;'>"
+        f"<div style='display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:5px;'>"
+        f"<strong style='color:#f8fafc; font-size:0.92rem;'>{title}</strong>"
+        f"<span class='num' style='font-size:0.76rem; font-weight:700; padding:2px 8px; border-radius:6px; background:rgba(245,158,11,0.16); color:#fbbf24;'>Aktuell: {val}</span>"
+        f"</div>"
+        f"<div style='font-size:0.82rem; color:#cbd5e1; line-height:1.45; margin-bottom:5px;'><strong>Was ist das?</strong> {desc}</div>"
+        f"<div style='font-size:0.8rem; color:#94a3b8; line-height:1.45;'><strong>Wie liest man es?</strong> {read}</div>"
+        f"</div>"
+        for title, val, desc, read in glossary_items
+    )
+
+    # Datenquellen-Gesundheitsmonitor (Zukunftssicherheit & Transparenz)
+    source_checks = [
+        ("Yahoo Finance Märkte", f"{health['yahoo_loaded']}/{health['yahoo_total']} aktiv", health["yahoo_loaded"] >= 30),
+        ("US Federal Reserve (FRED)", f"{health['fred_ok']}/{health['fred_total']} Reihen", health["fred_ok"] >= 5),
+        ("DeFiLlama (Stablecoins & TVL)", "Live" if (health["stable_ok"] or health["defi_ok"]) else "Offline", health["stable_ok"] or health["defi_ok"]),
+        ("Mempool.space (Fees & Lightning)", "Live" if (onchain.get("fee_fast") is not None or lightning.get("ok")) else "Offline", onchain.get("fee_fast") is not None or lightning.get("ok")),
+        ("Blockchain.info (On-Chain & Miner)", "Live" if (hash_rib.get("sma30") is not None or bc_fund.get("ok")) else "Offline", hash_rib.get("sma30") is not None or bc_fund.get("ok")),
+        ("OKX / Binance (Derivate)", deriv["source"] if deriv.get("btc_fr") is not None else "Offline", deriv.get("btc_fr") is not None),
+        ("CoinGecko (Dominanz)", "Live" if dom.get("btc_dom") is not None else "Offline", dom.get("btc_dom") is not None),
+        ("Alternative.me (Fear & Greed 30T)", "Live" if fng.get("value") is not None else "Offline", fng.get("value") is not None),
+        ("Notenbank- & Experten-RSS", f"{len(de_news) + len(intl_news) + len(cb_news)} Meldungen", (len(de_news) + len(intl_news) + len(cb_news)) > 0),
+    ]
+    health_pills_html = "".join(
+        f"<div style='display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 10px; border-radius:9px; "
+        f"background:rgba(15,23,42,0.75); border:1px solid {'rgba(34,197,94,0.35)' if ok else 'rgba(239,68,68,0.35)'}; font-size:0.78rem;'>"
+        f"<span style='color:#e2e8f0;'>{name}</span>"
+        f"<span style='font-weight:700; color:{'#4ade80' if ok else '#f87171'};'>{ '● ' if ok else '○ ' }{st}</span></div>"
+        for name, st, ok in source_checks
+    )
+
     audit_html = (
         "<ul style='margin:0; padding-left:18px; line-height:1.6;'>" + "".join(
             f"<li><strong>{a['horizon']}</strong> ({a['count']} Vergleiche): Ø Abweichung <strong>{fmt_de(a['avg_err'], 1, ' %')}</strong> | Richtungstreffer <strong>{int(a['dir_rate'])} %</strong></li>"
@@ -1100,9 +1592,15 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
     real10_str = fmt_de(latest.get("FRED_REAL10Y", np.nan), 2, " %")
     hy_str = fmt_de(latest.get("FRED_HY", np.nan), 2, " %")
     vix_str = fmt_de(latest.get("VIX", np.nan), 1)
+    nfci_str = fmt_de(latest.get("FRED_NFCI", np.nan), 2)
+    t10y2y_str = fmt_de_signed(latest.get("FRED_T10Y2Y", np.nan), 2, " %")
+    breakeven_str = fmt_de(latest.get("FRED_T10YIE", np.nan), 2, " %")
+    sofr_str = fmt_de(latest.get("FRED_SOFR", np.nan), 2, " %")
+
     fee_str = f"{onchain['fee_fast']} sat/vB" if onchain.get("fee_fast") is not None else "n/a"
     diff_str = fmt_de_signed(onchain.get("diff_change"), 2, " %")
     fr_val = fmt_de_signed(deriv.get("btc_fr"), 4, " %")
+    eth_fr_val = fmt_de_signed(deriv.get("eth_fr"), 4, " %")
     oi_str = f"OI: {fmt_de(deriv['btc_oi_mrd'], 2, ' Mrd. $')}" if deriv.get("btc_oi_mrd") is not None else f"p.a.: {fmt_de_signed(deriv.get('btc_ann'), 1, ' %')}"
     wma200_val = fmt_de(f_latest.get("WMA_200"), 0, " €")
     ki_label = "3-fach KI-Ensemble (RF + GBR + ExtraTrees)" if HAS_SKLEARN else "NumPy Ridge-KI"
@@ -1113,18 +1611,13 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
     macro_cards_list = []
     for ev in macro_events:
         c_col = ev["cd_col"]
-        c_tit = ev["title"]
-        c_str = ev["cd_str"]
-        c_dt = ev["date_de"]
-        c_reg = ev["region"]
-        c_desc = ev["desc"]
         macro_cards_list.append(
             f"<div style='background:rgba(15,23,42,0.75); padding:11px 12px; border-radius:10px; border-left:4px solid {c_col};'>"
             f"<div style='display:flex; justify-content:space-between; align-items:center; gap:6px;'>"
-            f"<strong style='font-size:0.86rem; color:#f8fafc;'>{c_tit}</strong>"
-            f"<span style='font-size:0.72rem; font-weight:800; padding:2px 7px; border-radius:99px; background:{c_col}22; color:{c_col};'>{c_str}</span></div>"
-            f"<div style='font-size:0.76rem; color:#cbd5e1; margin-top:4px;'>{c_dt} · {c_reg}</div>"
-            f"<div style='font-size:0.72rem; color:#94a3b8; margin-top:2px;'>{c_desc}</div></div>"
+            f"<strong style='font-size:0.86rem; color:#f8fafc;'>{ev['title']}</strong>"
+            f"<span style='font-size:0.72rem; font-weight:800; padding:2px 7px; border-radius:99px; background:{c_col}22; color:{c_col};'>{ev['cd_str']}</span></div>"
+            f"<div style='font-size:0.76rem; color:#cbd5e1; margin-top:4px;'>{ev['date_de']} · {ev['region']}</div>"
+            f"<div style='font-size:0.72rem; color:#94a3b8; margin-top:2px;'>{ev['desc']}</div></div>"
         )
     macro_events_html = "".join(macro_cards_list) if macro_cards_list else "<div style='color:#94a3b8; font-size:0.84rem;'>Aktuell keine anstehenden Makro-Termine hinterlegt.</div>"
 
@@ -1143,6 +1636,8 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
         "advice": advice,
         "eth_score": eth_score,
         "eth_status": eth_status,
+        "regime": regime["regime"],
+        "consensus_4w": regime["consensus_4w"],
         "good": good_spoken,
         "bad": bad_spoken,
         "p7_eur": int(p7["pred_price_eur"]) if p7 else None,
@@ -1157,7 +1652,7 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Krypto Markt- & KI-Radar (v9.0)</title>
+<title>Krypto Markt- &amp; KI-Radar (v10.0)</title>
 <meta name="theme-color" content="#0b1120">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1202,13 +1697,13 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
         100% {{ box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }}
     }}
     .nav-bar {{
-        position: sticky; top: 0; z-index: 100; display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
-        background: rgba(11, 17, 32, 0.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+        position: sticky; top: 0; z-index: 100; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+        background: rgba(11, 17, 32, 0.90); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
         padding: 10px 0 12px 0; margin-bottom: 16px; border-bottom: 1px solid var(--border);
     }}
     .nav-btn {{
         background: rgba(30, 41, 59, 0.85); color: #cbd5e1; border: 1px solid var(--border);
-        border-radius: 12px; padding: 12px 10px; font-size: 0.92rem; font-weight: 700; cursor: pointer;
+        border-radius: 12px; padding: 12px 10px; font-size: 0.89rem; font-weight: 700; cursor: pointer;
         text-align: center; transition: all 0.2s ease;
     }}
     .nav-btn.active {{
@@ -1228,18 +1723,26 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
         border: 1px solid var(--border); border-radius: 16px; padding: 16px; margin-bottom: 16px;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
     }}
-    .grid, .equal-col, .two-col {{ display: grid; gap: 14px; margin-bottom: 16px; }}
+    .grid, .equal-col, .two-col, .three-col {{ display: grid; gap: 14px; margin-bottom: 16px; }}
     .grid {{ grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); }}
     .equal-col {{ grid-template-columns: 1fr 1fr; }}
     .two-col {{ grid-template-columns: 1.25fr 1fr; }}
-    .grid .card, .equal-col .card, .two-col .card {{ margin-bottom: 0; }}
+    .three-col {{ grid-template-columns: repeat(3, 1fr); }}
+    .grid .card, .equal-col .card, .two-col .card, .three-col .card {{ margin-bottom: 0; }}
     .zoom-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin-top: 12px; }}
     .season-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(66px, 1fr)); gap: 8px; margin-top: 10px; }}
+    .glossary-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }}
+    .health-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; }}
     .kpi-label {{ color: var(--muted); font-size: 0.79rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 6px; }}
     .kpi-value {{ font-size: 1.32rem; font-weight: 800; letter-spacing: -0.01em; }}
     .kpi-sub {{ font-size: 0.78rem; margin-top: 4px; color: #cbd5e1; }}
     .ampel-box {{
         border-left: 6px solid {color}; background: linear-gradient(135deg, rgba(30,41,59,0.9), rgba(15,23,42,0.9));
+        border-top: 1px solid var(--border); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+        padding: 18px; border-radius: 16px; margin-bottom: 16px; box-shadow: 0 10px 28px rgba(0,0,0,0.3);
+    }}
+    .regime-box {{
+        border-left: 6px solid {regime['color']}; background: linear-gradient(135deg, rgba(30,41,59,0.92), rgba(15,23,42,0.92));
         border-top: 1px solid var(--border); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
         padding: 18px; border-radius: 16px; margin-bottom: 16px; box-shadow: 0 10px 28px rgba(0,0,0,0.3);
     }}
@@ -1266,7 +1769,11 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
         border-radius: 8px; padding: 8px 10px; font-size: 0.9rem; outline: none;
     }}
     input:focus, select:focus {{ border-color: #f59e0b; }}
-    @media (max-width: 900px) {{ .two-col, .equal-col {{ grid-template-columns: 1fr; }} }}
+    @media (max-width: 900px) {{
+        .two-col, .equal-col, .three-col {{ grid-template-columns: 1fr; }}
+        .nav-bar {{ grid-template-columns: 1fr; gap: 6px; }}
+        .nav-btn {{ padding: 10px 8px; font-size: 0.84rem; }}
+    }}
     @media print {{ .nav-bar, .btn {{ display: none !important; }} .page-section {{ display: block !important; }} body {{ background: #0b1120; }} }}
 </style>
 </head>
@@ -1274,11 +1781,11 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
 <div class="container">
     <div class="header">
         <div>
-            <h1><img src="data:image/png;base64,{BTC_ICON_B64}" alt="BTC" style="width:34px; height:34px; border-radius:50%; box-shadow:0 0 12px rgba(247,147,26,0.45);">Krypto Markt- &amp; KI-Radar (v9.0)</h1>
+            <h1><img src="data:image/png;base64,{BTC_ICON_B64}" alt="BTC" style="width:34px; height:34px; border-radius:50%; box-shadow:0 0 12px rgba(247,147,26,0.45);">Krypto Markt- &amp; KI-Radar (v10.0)</h1>
             <div class="meta">
                 <span><span class="live-dot"></span> <strong id="liveBadge" style="color:#4ade80;">LIVE</strong></span>
                 <span>KI-Stand: {now_str}</span>
-                <span>| {len(TICKERS)} Märkte + Fed Net Liquidity + {ki_label}</span>
+                <span>| {len(TICKERS)} Märkte + 11 Fed-Reihen + DeFi/On-Chain + {ki_label}</span>
             </div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -1295,6 +1802,7 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
     <div class="nav-bar">
         <button id="tabBtn1" class="nav-btn active" onclick="switchPage(1)">📊 Seite 1: Kurs &amp; KI-Radar</button>
         <button id="tabBtn2" class="nav-btn" onclick="switchPage(2)">🧠 Seite 2: Experten, Makro &amp; Rechner</button>
+        <button id="tabBtn3" class="nav-btn" onclick="switchPage(3)">🔬 Seite 3: KI-Intelligenz, On-Chain &amp; Glossar</button>
     </div>
 
     <!-- ==================== SEITE 1: KURS & KI-RADAR ==================== -->
@@ -1304,6 +1812,7 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
                 <span class="score-badge">BTC Markt-Index: {score} / 100</span>
                 <strong style="font-size: 1.06rem; color: {color};">{status}</strong>
                 <span class="eth-badge">ETH Markt-Index: {eth_score} / 100 ({eth_status})</span>
+                <span style="display:inline-block; padding:4px 10px; border-radius:999px; font-size:0.78rem; font-weight:700; background:{regime['color']}22; color:{regime['color']}; border:1px solid {regime['color']}55;">Regime: {regime['regime']}</span>
             </div>
             <div class="gauge-track"><div class="gauge-pin" style="left:{score}%;"></div></div>
             <div style="display:flex; justify-content:space-between; font-size:0.7rem; color:#94a3b8; margin-bottom:10px;">
@@ -1452,13 +1961,13 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
 
         <div class="equal-col">
             <div class="card">
-                <h2 style="margin-top:0; font-size:1.08rem; color:#f59e0b;">Deutschsprachige Bitcoin-Experten (Blocktrainer &amp; BTC-ECHO)</h2>
+                <h2 style="margin-top:0; font-size:1.08rem; color:#f59e0b;">Deutschsprachige Krypto-Experten (Blocktrainer, BTC-ECHO &amp; Bitcoin2Go)</h2>
                 <ul style="list-style:none; padding:0; margin:0; font-size:0.86rem;">
                     {_news_list_html(de_news, "Aktuell keine deutschsprachigen RSS-Beiträge abrufbar.")}
                 </ul>
             </div>
             <div class="card">
-                <h2 style="margin-top:0; font-size:1.08rem; color:#38bdf8;">Internationale Markt-Schlagzeilen (CoinDesk / Cointelegraph)</h2>
+                <h2 style="margin-top:0; font-size:1.08rem; color:#38bdf8;">Internationale Schlagzeilen (CoinDesk, Cointelegraph &amp; Bitcoin Magazine)</h2>
                 <ul style="list-style:none; padding:0; margin:0; font-size:0.86rem;">
                     {_news_list_html(intl_news, "Aktuell keine internationalen Schlagzeilen abrufbar.")}
                 </ul>
@@ -1562,7 +2071,7 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
             <div class="card" style="border-top: 3px solid {sc['funding']['color']};">
                 <div class="kpi-label">Derivate: Funding &amp; Open Interest</div>
                 <div class="kpi-value num">{fr_val}</div>
-                <div class="kpi-sub">{oi_str} ({deriv['source']})</div>
+                <div class="kpi-sub">{oi_str} ({deriv['source']}) | ETH FR: {eth_fr_val}</div>
                 {_sig_badge(sc['funding'])}
             </div>
             <div class="card" style="border-top: 3px solid {sc['hash']['color']};">
@@ -1598,7 +2107,7 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
             </div>
             <div class="card">
                 <h2 style="margin-top:0; font-size:1.08rem;">Top-Treiber der KI (inkl. 45T Liquiditäts-Lag)</h2>
-                <div style="height:215px; position:relative; margin-bottom:14px;"><canvas id="driverChart"></canvas></div>
+                <div style="height:230px; position:relative; margin-bottom:14px;"><canvas id="driverChart"></canvas></div>
                 <h3 style="margin:12px 0 6px 0; font-size:0.96rem;">90-Tage-Korrelation mit Bitcoin</h3>
                 <div class="tbl-wrap">
                     <table>
@@ -1614,6 +2123,112 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
             {audit_html}
         </div>
     </div>
+
+    <!-- ==================== SEITE 3: KI-INTELLIGENZ, ON-CHAIN & GLOSSAR ==================== -->
+    <div id="page3" class="page-section">
+        <div class="regime-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                <span style="display:inline-block; background:{regime['color']}; color:#0b1120; font-weight:800; padding:4px 12px; border-radius:999px; font-size:0.86rem;">🤖 KI-Marktregime-Diagnose</span>
+                <span style="font-size:0.82rem; color:#cbd5e1;">4W-Modell-Konsens: <strong class="num" style="color:#fbbf24;">{regime['consensus_4w']} %</strong> (RF / GBR / ExtraTrees)</span>
+            </div>
+            <h2 style="margin:4px 0 8px 0; font-size:1.22rem; color:{regime['color']};">{regime['regime']}</h2>
+            <p style="margin:0 0 8px 0; line-height:1.55; font-size:0.9rem; color:#e2e8f0;">{regime['summary']} {regime['defi_note']}</p>
+            <div style="font-size:0.83rem; color:#94a3b8;"><strong style="color:#f8fafc;">Analytischer Fokus in diesem Regime:</strong> {regime['focus']}</div>
+        </div>
+
+        <div class="equal-col">
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.06rem; color:#f59e0b;">🔬 KI-Ensemble-Transparenz (Einzelmodelle &amp; Einigkeit)</h2>
+                <p style="font-size:0.8rem; color:#94a3b8; margin-top:0;">
+                    Hier siehst du, wie stark sich die drei unabhängigen KI-Modelle einig sind. Hohe Einigkeit (&gt; 75 %) deutet auf ein klares Muster hin; geringe Einigkeit mahnt zu besonderer Vorsicht.
+                </p>
+                <div class="tbl-wrap">
+                    <table>
+                        <thead><tr><th>Horizont</th><th>Random Forest</th><th>Grad. Boost</th><th>ExtraTrees</th><th>Ensemble</th><th>Konsens</th></tr></thead>
+                        <tbody>{ensemble_rows_html}</tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card">
+                <h2 style="margin-top:0; font-size:1.06rem; color:#38bdf8;">📈 Fear &amp; Greed 30-Tage-Stimmungsverlauf</h2>
+                <div style="font-size:0.8rem; color:#cbd5e1; margin-bottom:10px;">
+                    Aktuell: <strong class="num">{fng['value']}/100</strong> ({fng['label']}) |
+                    Ø 7 Tage: <strong class="num">{fmt_de(fng.get('avg7'), 1)}</strong> |
+                    Ø 30 Tage: <strong class="num">{fmt_de(fng.get('avg30'), 1)}</strong>
+                </div>
+                <div style="height:220px; position:relative;"><canvas id="fngChart"></canvas></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2 style="margin-top:0; font-size:1.08rem;">🔭 Datenbasierte 12-Monats-Szenario-Matrix (Bär / Basis / Bulle)</h2>
+            <p style="font-size:0.81rem; color:#94a3b8; margin-top:0;">
+                Dynamische Modellrechnung aus aktueller 30T-Volatilität ({fmt_de(f_latest['VOL_30D'], 1, ' %')}) und Power-Law-Bewertung – dient der Risikoeinschätzung möglicher Marktpfade (keine Prognosegarantie).
+            </p>
+            <div class="three-col" style="margin-bottom:0;">
+                {scenario_cards_html}
+            </div>
+        </div>
+
+        <div class="grid">
+            <div class="card" style="border-top: 3px solid {sc['defi']['color']};">
+                <div class="kpi-label">DeFiLlama: Globales &amp; ETH TVL</div>
+                <div class="kpi-value num">{fmt_de(defi_info.get('global_tvl_mrd'), 1, ' Mrd. $')}</div>
+                <div class="kpi-sub">30T: {fmt_de_signed(defi_info.get('global_chg30'), 1, ' %')} | ETH TVL: {fmt_de(defi_info.get('eth_tvl_mrd'), 1, ' Mrd. $')} ({fmt_de_signed(defi_info.get('eth_chg30'), 1, ' %')})</div>
+                {_sig_badge(sc['defi'])}
+            </div>
+            <div class="card" style="border-top: 3px solid #f59e0b;">
+                <div class="kpi-label">Blockchain.info: Aktive BTC-Adressen</div>
+                <div class="kpi-value num">{fmt_de(bc_fund.get('active_addr_now'), 0)} / Tag</div>
+                <div class="kpi-sub">7T-Schnitt vs. vor 30T: {fmt_de_signed(bc_fund.get('active_addr_chg30'), 1, ' %')}</div>
+                <div style="font-size:0.77rem; color:#94a3b8; margin-top:8px;">Miner-Umsatz (Ø 7T): <strong class="num" style="color:#e2e8f0;">{fmt_de(bc_fund.get('miner_rev_mio'), 2, ' Mio. $/Tag')}</strong> ({fmt_de_signed(bc_fund.get('miner_rev_chg30'), 1, ' %')})</div>
+            </div>
+            <div class="card" style="border-top: 3px solid #a855f7;">
+                <div class="kpi-label">Lightning Network (Layer-2 Adoption)</div>
+                <div class="kpi-value num">{fmt_de(lightning.get('btc_capacity'), 0, ' BTC')}</div>
+                <div class="kpi-sub">Aktive Nodes: {fmt_de(lightning.get('node_count'), 0)} | Kanäle: {fmt_de(lightning.get('channel_count'), 0)}</div>
+                <div style="font-size:0.77rem; color:#94a3b8; margin-top:8px;">Quelle: Mempool.space Public Lightning API</div>
+            </div>
+            <div class="card" style="border-top: 3px solid {sc['nfci']['color']};">
+                <div class="kpi-label">Makro-Tiefen-Scanner (FRED)</div>
+                <div class="kpi-value num">NFCI: {nfci_str} | 10J−2J: {t10y2y_str}</div>
+                <div class="kpi-sub">10J Inflationserwartung: {breakeven_str} | SOFR: {sofr_str}</div>
+                {_sig_badge(sc['nfci'])}
+            </div>
+        </div>
+
+        <div class="card">
+            <h2 style="margin-top:0; font-size:1.06rem; color:#38bdf8;">🏛️ Offizielle Notenbank-Meldungen (US Federal Reserve &amp; EZB Direkt-Feed)</h2>
+            <ul style="list-style:none; padding:0; margin:0; font-size:0.85rem;">
+                {_news_list_html(cb_news, "Aktuell keine neuen Notenbank-Pressemitteilungen abrufbar.")}
+            </ul>
+        </div>
+
+        <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+                <div>
+                    <h2 style="margin:0; font-size:1.08rem; color:#f59e0b;">📚 Interaktives Erklär- &amp; Indikatoren-Glossar</h2>
+                    <div style="font-size:0.79rem; color:#94a3b8; margin-top:2px;">Jede Kennzahl verständlich erklärt – direkt mit dem aktuellen Live-Wert verknüpft.</div>
+                </div>
+                <input type="text" id="glossarySearch" placeholder="🔍 Begriff suchen (z.B. Mayer, NFCI, RSI)..." oninput="filterGlossary()" style="min-width:250px;">
+            </div>
+            <div class="glossary-grid" id="glossaryGrid">
+                {glossary_html}
+            </div>
+        </div>
+
+        <div class="card">
+            <h2 style="margin-top:0; font-size:1.04rem;">🛡️ Datenquellen-Status &amp; Ausfallsicherheit (Live-Systemcheck)</h2>
+            <p style="font-size:0.79rem; color:#94a3b8; margin-top:0;">
+                Jede Quelle ist unabhängig abgesichert: Fällt ein externer Dienst aus, läuft das Dashboard stabil mit sicheren Fallback-Werten weiter.
+            </p>
+            <div class="health-grid">
+                {health_pills_html}
+            </div>
+        </div>
+    </div>
+
     <footer style="margin-top:22px; padding:16px; border-top:1px solid rgba(148,163,184,0.16); color:#94a3b8; font-size:0.76rem; line-height:1.55; text-align:center;">
         <strong>Haftungsausschluss &amp; Datenschutz:</strong> Dieses Dashboard stellt eine rein technische, automatisierte Aufbereitung öffentlich zugänglicher Marktdaten dar. Es erfolgt ausdrücklich <strong>keine Finanz-, Anlage-, Rechts- oder Steuerberatung</strong>. Kryptowährungen unterliegen hohen Wertschwankungen bis hin zum Totalverlust. Jede finanzielle Entscheidung erfolgt eigenverantwortlich. Alle persönlichen Eingaben (Bestände, Tranchen, Rechner) werden ausschließlich lokal im Browser des jeweiligen Nutzers (<code>localStorage</code>) gespeichert und nicht an Dritte übertragen.
     </footer>
@@ -1623,9 +2238,12 @@ def generate_html(df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info
 const CHART_DATA = {json.dumps(chart_payload)};
 const DRIVER_LABELS = {json.dumps([d['label'] for d in top_drivers])};
 const DRIVER_DATA = {json.dumps([d['pct'] for d in top_drivers])};
+const FNG_LABELS = {json.dumps(fng.get('hist_labels', []))};
+const FNG_VALS = {json.dumps(fng.get('hist_vals', []))};
 
 let btcChart = null;
 let driverChart = null;
+let fngChart = null;
 let activeAsset = 'btc';
 let activeDays = 365;
 
@@ -1704,14 +2322,53 @@ function ensureDriverChart() {{
     }});
 }}
 
+function ensureFngChart() {{
+    if (fngChart) {{ fngChart.resize(); return; }}
+    if (!FNG_VALS || FNG_VALS.length === 0) return;
+    fngChart = new Chart(document.getElementById('fngChart'), {{
+        type: 'line',
+        data: {{
+            labels: FNG_LABELS,
+            datasets: [{{
+                label: 'Fear & Greed (0–100)',
+                data: FNG_VALS,
+                borderColor: '#f59e0b',
+                backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                fill: true,
+                tension: 0.25,
+                borderWidth: 2.2,
+                pointRadius: 2.2
+            }}]
+        }},
+        options: {{
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {{ legend: {{ display: false }} }},
+            scales: {{
+                x: {{ ticks: {{ color: '#94a3b8', maxTicksLimit: 8 }}, grid: {{ color: 'rgba(148,163,184,0.08)' }} }},
+                y: {{ min: 0, max: 100, ticks: {{ color: '#94a3b8' }}, grid: {{ color: 'rgba(148,163,184,0.14)' }} }}
+            }}
+        }}
+    }});
+}}
+
 function switchPage(num) {{
-    document.getElementById('page1').classList.toggle('active', num === 1);
-    document.getElementById('page2').classList.toggle('active', num === 2);
-    document.getElementById('tabBtn1').classList.toggle('active', num === 1);
-    document.getElementById('tabBtn2').classList.toggle('active', num === 2);
+    [1, 2, 3].forEach(i => {{
+        document.getElementById('page' + i).classList.toggle('active', i === num);
+        document.getElementById('tabBtn' + i).classList.toggle('active', i === num);
+    }});
     window.scrollTo({{ top: 0, behavior: 'smooth' }});
     if (num === 1 && btcChart) btcChart.resize();
     if (num === 2) setTimeout(ensureDriverChart, 60);
+    if (num === 3) setTimeout(ensureFngChart, 60);
+}}
+
+function filterGlossary() {{
+    const q = (document.getElementById('glossarySearch').value || '').toLowerCase().trim();
+    document.querySelectorAll('.glossary-item').forEach(el => {{
+        const txt = el.getAttribute('data-search') || '';
+        el.style.display = (!q || txt.includes(q)) ? 'block' : 'none';
+    }});
 }}
 
 renderMainChart();
@@ -1912,7 +2569,7 @@ renderLots();
 // === EIN-KLICK-BACKUP (EXPORT / IMPORT) ===
 function exportLocalBackup() {{
     const payload = {{
-        version: '9.0',
+        version: '10.0',
         exportedAt: new Date().toISOString(),
         myBtc: localStorage.getItem('dash_myBtc') || '',
         myEth: localStorage.getItem('dash_myEth') || '',
@@ -1969,7 +2626,7 @@ async function refreshLivePrices() {{
 refreshLivePrices();
 setInterval(refreshLivePrices, 60000);
 
-// Automatisches komplettes Seiten-Update alle 15 Minuten (holt frischen GitHub-Actions-Stand ab)
+// Automatisches komplettes Seiten-Update alle 15 Minuten
 setTimeout(() => {{ location.reload(); }}, 15 * 60 * 1000);
 
 // === VORLESEFUNKTION (Web Speech API, Deutsch, Handy- & PC-optimiert) ===
@@ -1982,6 +2639,7 @@ function buildBriefingSentences() {{
     const ethStr = Math.round(ETH_PRICE).toLocaleString('de-DE');
     const lines = [
         `Krypto Markt- und KI-Radar Briefing. Hinweis: Alle Angaben sind rein informativ und stellen keine Finanzberatung dar. Bitcoin steht aktuell bei ${{btcStr}} Euro, Ethereum bei ${{ethStr}} Euro.`,
+        `Erkanntes KI-Marktregime: ${{SPEECH_META.regime}} bei einer Modell-Einigkeit von ${{SPEECH_META.consensus_4w}} Prozent.`,
         `Der Bitcoin Markt-Index liegt bei ${{SPEECH_META.btc_score}} von 100 Punkten: ${{SPEECH_META.btc_status}}. ${{SPEECH_META.advice}}`,
         `Ethereum liegt bei ${{SPEECH_META.eth_score}} von 100 Punkten: ${{SPEECH_META.eth_status}}.`,
         `Positiver Rückenwind: ${{SPEECH_META.good}}`,
@@ -2054,20 +2712,38 @@ window.addEventListener('beforeunload', () => {{
 """
     with open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
-    print(f"Krypto Markt- & KI-Radar v9.0 (Public Edition, keine Finanzberatung) erstellt: {HTML_PATH}")
+    print(f"Krypto Markt- & KI-Radar v10.0 (3-Seiten Edition, keine Finanzberatung) erstellt: {HTML_PATH}")
 
 
 def main():
-    df, ohlc = fetch_all_data()
+    df, ohlc, defi_info, health = fetch_all_data()
     feat = build_features(df)
-    fng = fetch_fear_and_greed()
-    de_news = fetch_rss_list(DE_EXPERT_FEEDS, per_feed=4, max_items=6)
-    intl_news = fetch_rss_list(INTL_RSS_FEEDS, per_feed=3, max_items=6)
+
+    # Paralleler Abruf aller Live-Zusatzquellen für maximale Geschwindigkeit
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        fut_fng = ex.submit(fetch_fear_and_greed)
+        fut_de = ex.submit(fetch_rss_list, DE_EXPERT_FEEDS, 3, 7)
+        fut_intl = ex.submit(fetch_rss_list, INTL_RSS_FEEDS, 3, 7)
+        fut_cb = ex.submit(fetch_rss_list, CENTRAL_BANK_FEEDS, 3, 6)
+        fut_onchain = ex.submit(fetch_mempool_onchain)
+        fut_deriv = ex.submit(fetch_derivatives_info)
+        fut_dom = ex.submit(fetch_global_crypto_dominance)
+        fut_hr = ex.submit(fetch_hash_ribbons)
+        fut_bcf = ex.submit(fetch_blockchain_fundamentals)
+        fut_ln = ex.submit(fetch_lightning_stats)
+
+        fng = fut_fng.result()
+        de_news = fut_de.result()
+        intl_news = fut_intl.result()
+        cb_news = fut_cb.result()
+        onchain = fut_onchain.result()
+        deriv = fut_deriv.result()
+        dom = fut_dom.result()
+        hash_rib = fut_hr.result()
+        bc_fund = fut_bcf.result()
+        lightning = fut_ln.result()
+
     halving = get_halving_cycle_info()
-    onchain = fetch_mempool_onchain()
-    deriv = fetch_derivatives_info()
-    dom = fetch_global_crypto_dominance()
-    hash_rib = fetch_hash_ribbons()
     seasonality = calc_monthly_seasonality(df)
     corrs = calc_correlations_90d(df)
     eurusd = float(df["EURUSD"].iloc[-1]) if "EURUSD" in df else 1.08
@@ -2075,7 +2751,7 @@ def main():
     zoom_out = calc_zoom_out_3y(df)
     macro_events = get_upcoming_macro_events(4)
 
-    print("Trainiere 3-fach KI-Ensemble für Bitcoin (BTC) mit Purge-Gap Backtest...")
+    print("Trainiere 3-fach KI-Ensemble für Bitcoin (BTC) mit Purge-Gap Backtest & Konsens-Analyse...")
     btc_preds, top_drivers = train_and_predict_asset(df, feat, "BTC_EUR", HORIZONS)
 
     eth_horizons = [h for h in HORIZONS if h[1] in (7, 14, 28, 56, 84)]
@@ -2084,15 +2760,19 @@ def main():
 
     score_info = calculate_buy_score(feat.iloc[-1], btc_preds, fng, deriv, hash_rib)
     eth_score_info = calculate_eth_score(feat.iloc[-1], eth_preds, fng)
-    eval_res = evaluate_signals(df.iloc[-1], feat.iloc[-1], fng, onchain, deriv, dom, hash_rib)
+    eval_res = evaluate_signals(df.iloc[-1], feat.iloc[-1], fng, onchain, deriv, dom, hash_rib, defi_info)
+    regime = classify_market_regime(feat.iloc[-1], df.iloc[-1], fng, btc_preds, defi_info)
+    scenarios = build_future_scenarios(df.iloc[-1], feat.iloc[-1], power_law)
     btc_ext = calc_price_extremes(ohlc["BTC_EUR"]) if "BTC_EUR" in ohlc else []
     eth_ext = calc_price_extremes(ohlc["ETH_EUR"]) if "ETH_EUR" in ohlc else []
     audit_summary = evaluate_past_logs(float(df["BTC_EUR"].iloc[-1]))
     save_log(datetime.now().strftime("%Y-%m-%d %H:%M"), df, feat.iloc[-1], score_info[0], btc_preds)
+
     generate_html(
         df, feat, btc_preds, eth_preds, top_drivers, corrs, score_info, eth_score_info,
-        audit_summary, fng, de_news, intl_news, halving, onchain, deriv, dom, hash_rib,
-        seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out, macro_events
+        audit_summary, fng, de_news, intl_news, cb_news, halving, onchain, deriv, dom,
+        hash_rib, seasonality, eval_res, btc_ext, eth_ext, power_law, zoom_out,
+        macro_events, bc_fund, lightning, defi_info, regime, scenarios, health
     )
 
 
